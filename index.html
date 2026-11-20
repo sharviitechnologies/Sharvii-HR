@@ -635,8 +635,10 @@ select.mini{width:auto;padding:5px 8px;font-size:13px}
 body.ro .btn.primary:not(.ro-ok), body.ro .btn.ok:not(.ro-ok), body.ro .btn.danger:not(.ro-ok), body.ro .x-btn, body.ro .t-act, body.ro #pj-new, body.ro [data-newfor],
 body.ro #pv-add, body.ro #pv-edit, body.ro #pv-live, body.ro #tk-new, body.ro #t-new, body.ro [data-addtime], body.ro .timer-pill,
 body.ro #pj-addcall, body.ro .doc-add, body.ro [data-add], body.ro #home-addtime, body.ro #eod-addtime, body.ro #ts-add, body.ro #tk-addtime,
-body.ro #t-addtime, body.ro #cp-proj, body.ro #kb-new, body.ro #kb-new2, body.ro .cm-new, body.ro [data-ttab="time"], body.ro [data-snote] { display:none !important }
-body.ro .ro-lock .dialog-f .btn.primary, body.ro .ro-lock .dialog-f .btn.danger { display:none !important }
+body.ro #t-addtime, body.ro #cp-proj, body.ro #kb-new, body.ro #kb-new2, body.ro .cm-new, body.ro [data-ttab="time"], body.ro [data-snote],
+body.ro #pr-gen, body.ro #pr-pub, body.ro [data-psa], body.ro [data-psp], body.ro [data-psu], body.ro [data-psd], body.ro .req-act,
+body.ro #h-form, body.ro [data-save-lt], body.ro [data-restore], body.ro [data-del-h], body.ro #e-add, body.ro #ld-new, body.ro #cl-new { display:none !important }
+body.ro .ro-lock .dialog-f .btn.primary:not(.ro-ok), body.ro .ro-lock .dialog-f .btn.danger:not(.ro-ok) { display:none !important }
 /* ---------- v21: projects by client, go-live, timeline, work log, sessions ---------- */
 .pg-tbl td,.pg-tbl th{padding:10px 14px}
 .pg-tbl tr.grp td{background:#F7F9FB;border-bottom:1px solid var(--line);padding:9px 14px}
@@ -759,7 +761,7 @@ const isMgr = () => !isObs() && (S.me?.role === 'manager' || isAdmin());
 const isObs = () => !!S.me?.is_observer;          // view-only: sees the whole team, changes nothing
 const canSeeAll = () => isMgr() || isObs();
 const eodEmailOn = () => !!(CONFIG.EOD_EMAIL || S.settings?.eod_email_enabled);
-const canLeads = () => !isObs() && (isAdmin() || !!S.me?.can_leads);
+const canLeads = () => isObs() || isAdmin() || !!S.me?.can_leads;
 const nameOf = id => { const p = (S.allProfiles || S.profiles).find(x => x.id === id); return p?.full_name || p?.email || 'Unknown'; };
 const profileOf = id => (S.allProfiles || S.profiles).find(p => p.id === id) || {};
 const typeName = id => S.leaveTypes.find(t => t.id === id)?.name || 'Leave';
@@ -917,10 +919,13 @@ function roLock(root) {
   $$('.ro-lock [contenteditable="true"]', root).forEach(x => x.setAttribute('contenteditable', 'false'));
   $$('.ro-lock button', root).forEach(b => { if (b.matches('.x,[data-close],.ro-ok,[data-open],[data-go],[data-tl]')) { if (b.matches('[data-close]') && b.textContent.trim() === 'Cancel') b.textContent = 'Close'; return; } b.hidden = true; });
 }
+const RO_FILTERS = ['a-month', 'a-who', 'eod-date', 'cp-month', 'pv-who', 'pj-search', 'tf-q', 'tf-project', 'tf-assignee', 'tf-priority', 'tf-due', 'tf-period', 'tf-sort', 'cl-q', 'kb-q', 'e-search', 'ld-owner', 'ld-q'];
+const roFilter = x => x.type === 'search' || RO_FILTERS.includes(x.id) || !!x.closest('.toolbar, .tabs, .seg, .filters, [data-filter]');
 function roView(view) {
   if (!view) return;
   $$('[draggable="true"]', view).forEach(x => x.setAttribute('draggable', 'false'));
-  $$('select[data-status], input[type="checkbox"][data-ck], [contenteditable="true"]', view).forEach(x => { x.disabled = true; if (x.isContentEditable) x.setAttribute('contenteditable', 'false'); });
+  $$('input, select, textarea', view).forEach(x => { if (!x.disabled && !roFilter(x)) { x.disabled = true; x.classList.add('ro-off'); } });
+  $$('[contenteditable="true"]', view).forEach(x => x.setAttribute('contenteditable', 'false'));
   $$('.ro-hide', view).forEach(x => x.hidden = true);
 }
 function startObserverMode() {
@@ -1042,7 +1047,13 @@ function navItems() {
     { id: 'clients', label: 'Clients', icon: 'clients' },
     { id: 'team', label: 'Team', icon: 'team' },
     { id: 'insights', label: 'Insights', icon: 'spark' },
-    { id: 'kb', label: 'Knowledge base', icon: 'book' }
+    { id: 'leads', label: 'Leads', icon: 'leads' },
+    { id: 'kb', label: 'Knowledge base', icon: 'book' },
+    { id: 'payroll', label: 'Payroll', icon: 'wallet' },
+    { id: 'approvals', label: 'Leave requests', icon: 'check' },
+    { id: 'reports', label: 'Reports', icon: 'report' },
+    { id: 'employees', label: 'Employees', icon: 'people' },
+    { id: 'settings', label: 'Leave & holidays', icon: 'settings' }
   ];
   const m = isMgr(), a = isAdmin();
   return [
@@ -1900,7 +1911,7 @@ const attChip = d => d.code === 'P' || d.code === 'LT' ? `<span class="pill ${d.
 async function workReports(el) {
   const mode = S.wrMode || 'daily', today = istDate();
   const people = teamList();
-  const head = `<div class="toolbar"><div class="field"><label>Report</label><div class="seg">${[['daily', 'Daily'], ['person', 'Person'], ['team', 'Team month']].map(([v, l]) => `<button data-wr="${v}" class="${mode === v ? 'on' : ''}">${l}</button>`).join('')}</div></div><div id="wr-controls" style="display:flex;gap:12px;align-items:end;flex-wrap:wrap"></div><div class="grow"></div><div class="field"><label>Download</label><button class="btn primary" id="wr-xlsx">${icon('download')}Excel</button></div></div><div id="wr-body"><div class="loading">Loading…</div></div>`;
+  const head = `<div class="toolbar"><div class="field"><label>Report</label><div class="seg">${[['daily', 'Daily'], ['person', 'Person'], ['team', 'Team month']].map(([v, l]) => `<button data-wr="${v}" class="${mode === v ? 'on' : ''}">${l}</button>`).join('')}</div></div><div id="wr-controls" style="display:flex;gap:12px;align-items:end;flex-wrap:wrap"></div><div class="grow"></div><div class="field"><label>Download</label><button class="btn primary ro-ok" id="wr-xlsx">${icon('download')}Excel</button></div></div><div id="wr-body"><div class="loading">Loading…</div></div>`;
   el.insertAdjacentHTML('beforeend', head);
   $$('[data-wr]', el).forEach(b => b.onclick = () => { S.wrMode = b.dataset.wr; route(); });
   const body = $('#wr-body'), ctl = $('#wr-controls');
@@ -2034,7 +2045,7 @@ VIEWS.reports = async el => {
       <div class="field"><label>View</label><div class="seg"><button data-mode="month" class="${mode === 'month' ? 'on' : ''}">Month</button><button data-mode="year" class="${mode === 'year' ? 'on' : ''}">Year</button></div></div>
       <div class="field"><label>${mode === 'month' ? 'Month' : 'Year'}</label><div class="month-nav"><button class="btn sm icon-btn" id="r-prev" aria-label="Previous">${icon('back')}</button><b>${label}</b><button class="btn sm icon-btn" id="r-next" aria-label="Next" ${atEnd ? 'disabled' : ''}>${icon('next')}</button></div></div>
       <div class="grow"></div>
-      <div class="field"><label>Download attendance</label><div style="display:flex;gap:8px"><button class="btn primary" id="dl-xlsx">${icon('download')}Excel</button><button class="btn" id="dl-csv">${icon('download')}CSV</button></div></div>
+      <div class="field"><label>Download attendance</label><div style="display:flex;gap:8px"><button class="btn primary ro-ok" id="dl-xlsx">${icon('download')}Excel</button><button class="btn ro-ok" id="dl-csv">${icon('download')}CSV</button></div></div>
     </div>
     <div class="stats">
       <div class="stat"><span>Attendance rate</span><b>${expected ? Math.round(present / expected * 100) : 0}%</b></div>
@@ -2532,7 +2543,7 @@ VIEWS.project = async (el, id) => {
         <div class="muted">${pr.client_id && canSeeAll() ? `<a class="plink" href="#/clients/${pr.client_id}"><b>${esc(pr.client || 'Client')}</b></a>` : esc(pr.client || 'Internal')}${pr.owner_id ? ` · PM ${esc(nameOf(pr.owner_id))}` : ''}${pr.start_date || pr.due_date ? ` · ${pr.start_date ? fmtShort(pr.start_date) : '…'} → ${pr.due_date ? fmtDate(pr.due_date) : '…'}` : ''}${pr.go_live_date || pr.live_on ? ` · Go-live ${pr.live_on ? fmtShort(pr.live_on) : fmtShort(pr.go_live_date)} <span class="pill ${goLiveInfo(pr, today).cls}">${esc(goLiveInfo(pr, today).txt)}</span>` : ''}</div>
         ${pr.description ? `<p style="margin:10px 0 0;color:var(--ink-2);white-space:pre-line">${esc(pr.description)}</p>` : ''}
       </div>
-      <div class="right"><span class="pill ${pc}">${pl}</span>${pr.drive_url ? `<a class="btn" href="${esc(pr.drive_url)}" target="_blank" rel="noopener">📁 Drive folder</a>` : ''}${isMgr() && !pr.live_on && pr.status !== 'completed' ? `<button class="btn ok" id="pv-live">🚀 Mark as live</button>` : ''}${isMgr() ? `<button class="btn" id="pv-report">${icon('download')}Report</button>` : ''}${isMgr() ? '<button class="btn" id="pv-edit">Edit project</button>' : ''}${isAdmin() ? `<button class="btn danger" id="pv-del" title="Delete project">${icon('trash')}</button>` : ''}<button class="btn primary" id="pv-add">${icon('plus')}Add task</button></div>
+      <div class="right"><span class="pill ${pc}">${pl}</span>${pr.drive_url ? `<a class="btn" href="${esc(pr.drive_url)}" target="_blank" rel="noopener">📁 Drive folder</a>` : ''}${isMgr() && !pr.live_on && pr.status !== 'completed' ? `<button class="btn ok" id="pv-live">🚀 Mark as live</button>` : ''}${canSeeAll() ? `<button class="btn ro-ok" id="pv-report">${icon('download')}Report</button>` : ''}${isMgr() ? '<button class="btn" id="pv-edit">Edit project</button>' : ''}${isAdmin() ? `<button class="btn danger" id="pv-del" title="Delete project">${icon('trash')}</button>` : ''}<button class="btn primary" id="pv-add">${icon('plus')}Add task</button></div>
     </div>
     <div class="tabs" role="tablist">${[['overview', 'Overview'], ['board', 'Board'], ['list', 'List'], ['timeline', 'Timeline'], ['log', 'Work log']].map(([v, l]) => `<button data-pv="${v}" class="${view === v ? 'on' : ''}">${l}</button>`).join('')}</div>
     ${view !== 'overview' ? `<div class="toolbar"><div class="field" style="min-width:200px"><label for="pv-who">Assignee</label><select id="pv-who"><option value="">Everyone</option>${st.people.map(p => `<option value="${p.id}" ${who === p.id ? 'selected' : ''}>${esc(p.full_name || p.email)}</option>`).join('')}</select></div></div>` : ''}
@@ -3444,7 +3455,7 @@ async function clientPage(el, id) {
       <div class="right">${c.email ? `<a class="btn" href="mailto:${esc(c.email)}">${icon('mail')}Email</a>` : ''}${c.phone ? `<a class="btn" href="tel:${esc(c.phone)}">${icon('phone')}Call</a>` : ''}${c.whatsapp || c.phone ? `<a class="btn" href="${waLink(c.whatsapp || c.phone)}" target="_blank" rel="noopener">WhatsApp</a>` : ''}<button class="btn primary" id="cp-edit">Edit</button>${isAdmin() ? `<button class="btn danger" id="cp-del" title="Delete client">${icon('trash')}</button>` : ''}</div></div>
     <div class="card effort-card">
       <div class="card-h"><h2>Effort</h2><span class="sub">${esc(mLabel(month))}</span>
-        <div class="right"><select id="cp-month" class="mini" data-nosearch aria-label="Period"><option value="">All time</option>${months.map(m => `<option value="${m}" ${m === month ? 'selected' : ''}>${mLabel(m)}</option>`).join('')}</select><button class="btn sm primary" id="cp-xls">${icon('download')}Download report</button></div></div>
+        <div class="right"><select id="cp-month" class="mini" data-nosearch aria-label="Period"><option value="">All time</option>${months.map(m => `<option value="${m}" ${m === month ? 'selected' : ''}>${mLabel(m)}</option>`).join('')}</select><button class="btn sm primary ro-ok" id="cp-xls">${icon('download')}Download report</button></div></div>
       ${(() => { const total = tot.taskM + tot.callM, tp = total ? Math.round(tot.taskM / total * 100) : 0, rows = prow.slice().sort((x, y) => (y.taskM + y.callM) - (x.taskM + x.callM)), maxT = Math.max(1, ...rows.map(r => r.taskM + r.callM));
         return `<div class="eff-top">
           <div class="eff-total"><span>Total effort</span><b>${hm(total)}</b><small>${projects.length} project${projects.length === 1 ? '' : 's'}</small></div>
@@ -3521,7 +3532,7 @@ function openEffortReport({ title, clientName, projects, month = '' }) {
   const months = Array.from({ length: 12 }, (_, i) => { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - i); return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}`; });
   const mLabel = m => dObj(m + '-01').toLocaleDateString('en-IN', { month: 'long', year: 'numeric' });
   openModal({
-    title: 'Download work report',
+    title: 'Download work report', editable: true,
     body: `<div class="rep-opts">
       <p style="margin:0">Report for <b>${esc(title)}</b>${projects.length > 1 ? ` (${projects.length} projects)` : ''}: every task with its owner, start, due and completion dates, estimate against time spent, and every work session with what was done.</p>
       <div class="field"><label for="rp-period">Period</label><select id="rp-period" data-nosearch><option value="">All time</option>${months.map(m => `<option value="${m}" ${m === month ? 'selected' : ''}>${mLabel(m)}</option>`).join('')}<option value="custom">Custom dates…</option></select></div>
@@ -3529,7 +3540,7 @@ function openEffortReport({ title, clientName, projects, month = '' }) {
       <label class="check"><input type="checkbox" id="rp-log" checked> Include the session-by-session work log</label>
       <label class="check"><input type="checkbox" id="rp-people" checked> Include hours by team member</label>
     </div>`,
-    footer: `<button class="btn" data-close>Cancel</button><button class="btn" id="rp-pdf">${icon('download')}PDF (to send)</button><button class="btn primary" id="rp-xls">${icon('download')}Excel (full detail)</button>`,
+    footer: `<button class="btn" data-close>Cancel</button><button class="btn ro-ok" id="rp-pdf">${icon('download')}PDF (to send)</button><button class="btn primary ro-ok" id="rp-xls">${icon('download')}Excel (full detail)</button>`,
     onMount: (root, close) => {
       $('[data-close]', root).onclick = close;
       const per = $('#rp-period', root); per.onchange = () => { $('#rp-custom', root).hidden = per.value !== 'custom'; };
@@ -3794,7 +3805,7 @@ async function viewPayslip(ps) {
     title: `Payslip · ${ps.employee?.name || ''} · ${monthLabel(ps.period)}`, wide: true,
     body: `<style>${PS_CSS}</style><div class="note" style="margin-bottom:14px"><b>${lopDeducted(ps) ? 'Loss of pay' : 'Attendance'}:</b> ${esc(lopExplain(ps))}${lopDeducted(ps) && ps.breakdown?.per_day ? ` · per day ${inr(ps.breakdown.per_day)} (salary ÷ ${num(ps.working_days)} working days)` : ''}</div>
       <div style="border:1px solid var(--line);border-radius:12px;overflow:hidden">${payslipHTML(ps, ytd)}</div>`,
-    footer: `<button class="btn" data-close>Close</button><button class="btn primary" id="ps-pdf">${icon('download')}Download PDF</button>`,
+    footer: `<button class="btn" data-close>Close</button><button class="btn primary ro-ok" id="ps-pdf">${icon('download')}Download PDF</button>`,
     onMount: (root, close) => { $('[data-close]', root).onclick = close; $('#ps-pdf', root).onclick = () => printPayslips([[ps, ytd]]); }
   });
 }
@@ -3825,7 +3836,7 @@ VIEWS.payslips = async (el, param) => {
     <div class="stats"><div class="stat"><span>Monthly salary</span><b>${sal ? inr0(sal.monthly_gross) : '—'}</b></div><div class="stat"><span>Payslips</span><b>${mine.length}</b></div><div class="stat"><span>Latest net pay</span><b>${mine[0] ? inr0(mine[0].net_pay) : '—'}</b></div><div class="stat"><span>Payslips come out on</span><b>${S.settings.payroll_run_day || 10}th</b></div></div>
     <div class="card"><div class="card-h"><h2>My payslips</h2><span class="sub">Only you and admins can see these</span></div>
       <div class="table-wrap"><table><thead><tr><th>Month</th><th>Paid days</th><th>LOP days</th><th>Gross</th><th>Deductions</th><th>Net pay</th><th></th></tr></thead><tbody>
-      ${mine.map(p => `<tr><td><b>${monthLabel(p.period)}</b><div class="task-sub">Paid on ${fmtDate(p.pay_date)}</div></td><td class="num">${num(p.paid_days)} / ${num(p.working_days)}</td><td class="num">${+p.lop_days ? `<span class="pill warn">${num(p.lop_days)}</span>` : !lopDeducted(p) && (+p.breakdown?.absent || +p.breakdown?.leave_days) ? `<span class="task-sub" title="${esc(attendanceNote(p))}. Not deducted.">0 <small>(${esc([+p.breakdown?.leave_days ? `${num(p.breakdown.leave_days)} leave` : '', +p.breakdown?.absent ? `${num(p.breakdown.absent)} absent` : ''].filter(Boolean).join(', '))})</small></span>` : '0'}</td><td class="num">${inr0(p.gross_earnings)}</td><td class="num">${inr0(p.total_deductions)}</td><td class="num"><b>${inr0(p.net_pay)}</b></td><td style="text-align:right;white-space:nowrap"><button class="btn sm" data-view="${p.id}">View</button> <button class="btn sm" data-pdf="${p.id}">${icon('download')}PDF</button></td></tr>`).join('') || `<tr><td colspan="7" class="empty">No payslips yet. They are published on the ${S.settings.payroll_run_day || 10}th of every month for the month before.</td></tr>`}
+      ${mine.map(p => `<tr><td><b>${monthLabel(p.period)}</b><div class="task-sub">Paid on ${fmtDate(p.pay_date)}</div></td><td class="num">${num(p.paid_days)} / ${num(p.working_days)}</td><td class="num">${+p.lop_days ? `<span class="pill warn">${num(p.lop_days)}</span>` : !lopDeducted(p) && (+p.breakdown?.absent || +p.breakdown?.leave_days) ? `<span class="task-sub" title="${esc(attendanceNote(p))}. Not deducted.">0 <small>(${esc([+p.breakdown?.leave_days ? `${num(p.breakdown.leave_days)} leave` : '', +p.breakdown?.absent ? `${num(p.breakdown.absent)} absent` : ''].filter(Boolean).join(', '))})</small></span>` : '0'}</td><td class="num">${inr0(p.gross_earnings)}</td><td class="num">${inr0(p.total_deductions)}</td><td class="num"><b>${inr0(p.net_pay)}</b></td><td style="text-align:right;white-space:nowrap"><button class="btn sm" data-view="${p.id}">View</button> <button class="btn sm ro-ok" data-pdf="${p.id}">${icon('download')}PDF</button></td></tr>`).join('') || `<tr><td colspan="7" class="empty">No payslips yet. They are published on the ${S.settings.payroll_run_day || 10}th of every month for the month before.</td></tr>`}
       </tbody></table></div></div>`;
   $('#ps-bank') && ($('#ps-bank').onclick = () => openPayrollDetails(S.me.id, det));
   $$('[data-view]', el).forEach(b => b.onclick = () => viewPayslip(mine.find(p => p.id === b.dataset.view)));
@@ -3921,7 +3932,7 @@ VIEWS.payroll = async el => {
     : `${pub.length ? `<span class="pill warn">${pub.length} published</span> ` : ''}${S.settings.payroll_auto !== false ? `Publishes automatically on <b>${fmtDate(runDate)}, 9:00 AM</b>.` : 'Automatic publishing is off.'} Drafts are visible only to admins.`;
   body.innerHTML = `<div class="toolbar"><div class="field"><label>Month</label><div class="month-nav"><button class="btn sm icon-btn" id="pr-prev">${icon('back')}</button><b>${monthLabel(period)}</b><button class="btn sm icon-btn" id="pr-next" ${month >= today.slice(0, 7) ? 'disabled' : ''}>${icon('next')}</button></div></div><div class="grow"></div>
       <button class="btn" id="pr-gen">${icon('clock')}${slips.length ? 'Refresh drafts' : 'Prepare drafts'}</button>
-      <button class="btn" id="pr-all" ${slips.length ? '' : 'disabled'}>${icon('download')}All PDFs</button>
+      <button class="btn ro-ok" id="pr-all" ${slips.length ? '' : 'disabled'}>${icon('download')}All PDFs</button>
       <button class="btn primary" id="pr-pub" ${drafts.length || slips.length < onPay.length ? '' : 'disabled'}>Publish all</button></div>
     <div class="note" style="margin-bottom:16px">${statusLine}</div>
     <div class="stats"><div class="stat"><span>Employees</span><b>${slips.length}/${onPay.length}</b></div><div class="stat"><span>Gross</span><b>${inr0(slips.reduce((s, x) => s + +x.gross_earnings, 0))}</b></div><div class="stat"><span>Loss of pay</span><b>${inr0(slips.reduce((s, x) => s + (x.deductions || []).filter(d => d.lop).reduce((a, d) => a + +d.amount, 0), 0))}</b></div><div class="stat"><span>Net payable</span><b>${inr0(slips.reduce((s, x) => s + +x.net_pay, 0))}</b></div></div>
@@ -4042,7 +4053,7 @@ VIEWS.employees = async el => {
       <td class="muted">${esc(p.employee_code || '—')}</td><td class="num">${phoneOf(p.id) ? `<a href="tel:${esc(phoneOf(p.id))}" style="color:inherit">${esc(phoneOf(p.id))}</a>` : '<span class="muted">—</span>'}</td><td>${p.date_of_joining ? fmtDate(p.date_of_joining) : '<span class="muted">—</span>'}</td>
       <td style="text-transform:capitalize">${esc(p.role === 'manager' ? 'Project manager' : p.role)}${p.can_leads && p.role !== 'admin' ? ' <span class="pill info">Leads</span>' : ''}${p.is_observer ? ' <span class="pill muted">Observer · view only</span>' : ''}</td><td>${p.manager_id ? esc(nameOf(p.manager_id)) : '<span class="muted">—</span>'}</td>
       <td>${p.is_active ? '<span class="pill ok">Active</span>' : '<span class="pill muted">Inactive</span>'}</td>
-      <td style="text-align:right"><button class="btn sm" data-edit="${p.id}">Edit</button></td></tr>`).join('') || `<tr><td colspan="8" class="empty">${showOff ? 'No deactivated employees.' : 'No employees.'}</td></tr>`}</tbody></table></div></div>`;
+      <td style="text-align:right"><button class="btn sm" data-edit="${p.id}">${isObs() ? 'View' : 'Edit'}</button></td></tr>`).join('') || `<tr><td colspan="8" class="empty">${showOff ? 'No deactivated employees.' : 'No employees.'}</td></tr>`}</tbody></table></div></div>`;
   $$('[data-ea]', el).forEach(b => b.onclick = () => { S.empInactive = b.dataset.ea === '1'; route(); });
   $('#e-add').onclick = () => addEmployee();
   $('#e-search').oninput = e => { const v = e.target.value.toLowerCase(); $$('#e-rows tr').forEach(r => r.style.display = r.dataset.s.includes(v) ? '' : 'none'); };
@@ -4214,7 +4225,7 @@ VIEWS.settings = async el => {
         <button class="btn primary" id="eod-to-save" style="margin-top:12px">Save</button></div></div>
       <div class="card"><div class="card-h"><h2>Data backup</h2></div><div class="card-b">
         <p class="muted" style="margin-top:0">All data is saved in your Supabase database. On the free plan there are no automatic backups, so download a copy once a month and keep it in Google Drive.</p>
-        <button class="btn primary" id="bk-run">${icon('download')}Download backup</button></div></div>
+        <button class="btn primary ro-ok" id="bk-run">${icon('download')}Download backup</button></div></div>
       <div class="card"><div class="card-h"><h2>Yearly leave allotment</h2></div><div class="card-b">
         <p class="muted" style="margin-top:0">Gives every active employee the yearly days for each paid leave type. People who already have a balance for that year are not changed, so it's safe to run again after adding new staff. To change one person's days, use Edit on the Employees page.</p>
         <div class="toolbar" style="margin:0"><div class="field"><label for="al-year">Year</label><input id="al-year" type="number" value="${year}" style="width:110px"></div><button class="btn primary" id="al-run">Allot leave</button></div></div></div>
