@@ -1921,7 +1921,7 @@ async function exportAllMembersMonth(ym, people) {
     const days = dates.map(d => personDay(p, d, D)), working = days.filter(d => d.code && !['H', 'WO'].includes(d.code)).length;
     const proj = {}; days.forEach(d => Object.entries(d.byProj).forEach(([k, m]) => proj[k] = (proj[k] || 0) + m));
     const mins = days.reduce((s, d) => s + d.mins, 0), done = days.reduce((s, d) => s + d.done.length, 0);
-    summary.push([p.full_name, days.filter(d => ['P', 'LT', 'M'].includes(d.code)).length, working, days.filter(d => d.code === 'LT').length, days.filter(d => ['L', 'HD'].includes(d.code)).length, days.filter(d => d.code === 'A').length, done, +(mins / 60).toFixed(2), days.filter(d => d.eod).length, Object.entries(proj).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([k, m]) => `${k} (${(m / 60).toFixed(1)}h)`).join('; ')]);
+    summary.push([p.full_name, days.filter(d => ['P', 'LT'].includes(d.code)).length, working, days.filter(d => d.code === 'LT').length, days.filter(d => ['L', 'HD'].includes(d.code)).length, days.filter(d => d.code === 'A').length, done, +(mins / 60).toFixed(2), days.filter(d => d.eod).length, Object.entries(proj).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([k, m]) => `${k} (${(m / 60).toFixed(1)}h)`).join('; ')]);
     return [p.full_name, [[`${p.full_name}: ${lab}`], [],
       ['Date', 'Day', 'Attendance', 'Check in', 'Check out', 'Tasks completed', 'Completed tasks', 'Projects (hours)', 'Time logged (hours)', 'EOD summary', 'Plan for tomorrow', 'Blockers'],
       ...days.filter(d => d.code || d.done.length || d.mins || d.eod).map(d => [fmtDate(d.date), dayName(d.date), CODES[d.code] || '', d.a?.check_in ? fmtTime(d.a.check_in) : '', d.a?.check_out ? fmtTime(d.a.check_out) : '', d.done.length, d.done.map(x => x.title).join('; '), Object.entries(d.byProj).map(([k, m]) => `${k} ${(m / 60).toFixed(1)}`).join('; '), +(d.mins / 60).toFixed(2), richPlain(d.eod?.summary || ''), richPlain(d.eod?.tomorrow || ''), richPlain(d.eod?.blockers || '')]),
@@ -1983,9 +1983,9 @@ async function workReports(el) {
     $('#wr-date').onchange = e => { S.wrDate = e.target.value; route(); };
     const D = await workData(date, date);
     const days = reportPeople(D, people).map(p => personDay(p, date, D));
-    const tot = { done: days.reduce((s, d) => s + d.done.length, 0), mins: days.reduce((s, d) => s + d.mins, 0), eod: days.filter(d => d.eod).length, present: days.filter(d => ['P', 'LT', 'M'].includes(d.code)).length };
+    const tot = { done: days.reduce((s, d) => s + d.done.length, 0), mins: days.reduce((s, d) => s + d.mins, 0), eod: days.filter(d => d.eod).length, present: days.filter(d => ['P', 'LT'].includes(d.code)).length };
     body.innerHTML = `<div class="stats"><div class="stat"><span>Present</span><b>${tot.present}/${people.length}</b></div><div class="stat"><span>Tasks completed</span><b>${tot.done}</b></div><div class="stat"><span>Time on tasks</span><b>${hm(tot.mins)}</b></div><div class="stat"><span>EOD reports</span><b>${tot.eod}/${tot.present || people.length}</b></div></div>
-      <div class="wr-grid">${days.map(d => `<div class="card wr-card"><div class="card-h">${personLink(d.p, d.p.designation || '')}<div class="right" style="flex-wrap:wrap;justify-content:flex-end">${attChip(d)}${d.eod ? '<span class="pill ok">EOD ✓</span>' : ['P', 'LT', 'M'].includes(d.code) ? '<span class="pill warn">No EOD</span>' : ''}</div></div><div class="card-b">
+      <div class="wr-grid">${days.map(d => `<div class="card wr-card"><div class="card-h">${personLink(d.p, d.p.designation || '')}<div class="right" style="flex-wrap:wrap;justify-content:flex-end">${attChip(d)}${d.eod ? '<span class="pill ok">EOD ✓</span>' : ['P', 'LT'].includes(d.code) ? '<span class="pill warn">No EOD</span>' : ''}</div></div><div class="card-b">
         ${Object.keys(d.byProj).length ? `<div class="wr-projs">${Object.entries(d.byProj).sort((a, b) => b[1] - a[1]).map(([k, m]) => `<span class="chip" style="padding-right:12px">${esc(k)}${m ? ` · ${hm(m)}` : ''}</span>`).join('')}</div>` : ''}
         <div class="wr-sec"><b>Completed (${d.done.length})</b>${d.done.length ? `<ul>${d.done.map(x => `<li>${esc(x.title)} <span class="task-sub">${esc(projName(x) || '')}</span>${x.description ? `<div class="task-sub eod-clamp">${esc(richPlain(x.description))}</div>` : ''}</li>`).join('')}</ul>` : '<div class="muted">—</div>'}</div>
         ${d.workedOn.length ? `<div class="wr-sec"><b>Also worked on</b><ul>${d.workedOn.map(x => `<li>${esc(x.title)} <span class="task-sub">${esc(TSTATUS[x.status])}</span>${x.description ? `<div class="task-sub eod-clamp">${esc(richPlain(x.description))}</div>` : ''}</li>`).join('')}</ul></div>` : ''}
@@ -2007,7 +2007,7 @@ async function workReports(el) {
       const days = dates.map(d => personDay(p, d, D)), working = days.filter(d => d.code && !['H', 'WO'].includes(d.code));
       const proj = {}; days.forEach(d => Object.entries(d.byProj).forEach(([k, m]) => proj[k] = (proj[k] || 0) + m));
       const eodDue = days.filter(d => ['P', 'LT', 'M'].includes(d.code) || d.eod).length;   // a report is expected on every day they worked
-      return { p, days, working: working.length, present: days.filter(d => ['P', 'LT', 'M'].includes(d.code)).length, late: days.filter(d => d.code === 'LT').length,
+      return { p, days, working: working.length, present: days.filter(d => ['P', 'LT'].includes(d.code)).length, late: days.filter(d => d.code === 'LT').length,
         leave: days.filter(d => ['L', 'HD'].includes(d.code)).length, absent: days.filter(d => d.code === 'A').length,
         done: days.flatMap(d => d.done), mins: days.reduce((s, d) => s + d.mins, 0), eod: days.filter(d => d.eod).length, eodDue,
         emailed: days.filter(d => d.eod?.emailed_at).length, blockers: days.filter(d => d.eod?.blockers).map(d => ({ date: d.date, text: richPlain(d.eod.blockers) })), proj };
@@ -2075,7 +2075,7 @@ async function workReports(el) {
     const p = profileOf(who), { first, last } = monthBounds(ym), end = last > today ? today : last;
     const D = await workData(first, end);
     const days = datesBetween(first, end).reverse().map(d => personDay(p, d, D)).filter(d => d.code || d.done.length || d.mins || d.eod);
-    const working = days.filter(d => d.code && !['H', 'WO'].includes(d.code)).length, present = days.filter(d => ['P', 'LT', 'M'].includes(d.code)).length;
+    const working = days.filter(d => d.code && !['H', 'WO'].includes(d.code)).length, present = days.filter(d => ['P', 'LT'].includes(d.code)).length;
     const allDone = days.flatMap(d => d.done), mins = days.reduce((s, d) => s + d.mins, 0);
     const proj = {}; days.forEach(d => { Object.entries(d.byProj).forEach(([k, m]) => { proj[k] = proj[k] || { m: 0, n: 0 }; proj[k].m += m; }); d.done.forEach(x => { const k = projName(x) || 'No project'; proj[k] = proj[k] || { m: 0, n: 0 }; proj[k].n++; }); });
     const maxM = Math.max(1, ...Object.values(proj).map(x => x.m));
@@ -2104,7 +2104,7 @@ async function workReports(el) {
     const D = await workData(first, end), dates = datesBetween(first, end);
     const rows = reportPeople(D, people).map(p => {
       const days = dates.map(d => personDay(p, d, D));
-      const present = days.filter(d => ['P', 'LT', 'M'].includes(d.code)).length, working = days.filter(d => d.code && !['H', 'WO'].includes(d.code)).length;
+      const present = days.filter(d => ['P', 'LT'].includes(d.code)).length, working = days.filter(d => d.code && !['H', 'WO'].includes(d.code)).length;
       const proj = {}; days.forEach(d => Object.entries(d.byProj).forEach(([k, m]) => proj[k] = (proj[k] || 0) + m));
       const mins = days.reduce((s, d) => s + d.mins, 0), attH = days.reduce((s, d) => s + Number(d.a?.hours_worked || 0), 0);
       return { p, present, working, done: days.reduce((s, d) => s + d.done.length, 0), mins, util: attH ? Math.round(mins / 60 / attH * 100) : 0, eod: days.filter(d => d.eod).length, blockers: days.filter(d => d.eod?.blockers).length, proj };
@@ -2810,48 +2810,93 @@ async function loadEodInfo(reports) {
   }
   return out;
 }
-/* ---------- EOD by email, sent by hand from the person's own Gmail (until the sharvii.com sending domain is set up) ---------- */
+/* ---------- EOD by email, sent by hand from the person's own Gmail ---------- */
 function eodRecipients() {
   const list = (S.settings.eod_recipients || '').split(/[,;\s]+/).filter(x => /@/.test(x));
   const mgr = S.me.manager_id ? profileOf(S.me.manager_id).email : '';
   if (mgr && !list.some(x => x.toLowerCase() === mgr.toLowerCase())) list.push(mgr);
   return list.filter(x => x.toLowerCase() !== (S.me.email || '').toLowerCase());
 }
-function eodEmailText(r) {
-  const tasks = Array.isArray(r.tasks) ? r.tasks : [];
-  const line = t => `• ${t.title}${t.project ? ` [${t.project}]` : ''}${t.status_label || TSTATUS[t.status] ? ` – ${t.status_label || TSTATUS[t.status]}` : ''}${t.minutes ? ` (${hm(t.minutes)})` : ''}`;
-  const total = tasks.reduce((s, t) => s + (t.minutes || 0), 0);
-  return [`EOD report – ${S.me.full_name || S.me.email} – ${fmtDate(r.report_date)}`, '',
-    `WORK DONE (${tasks.length}${total ? `, ${hm(total)} logged` : ''})`, ...(tasks.length ? tasks.map(line) : ['• (no tasks listed)']), '',
-    'SUMMARY', richPlain(r.summary || '') || '—', '',
-    'BLOCKERS / HELP NEEDED', richPlain(r.blockers || '') || 'None', '',
-    'PLAN FOR TOMORROW', richPlain(r.tomorrow || '') || '—', '',
-    `Sent from ${CONFIG.APP_NAME}: ${location.origin}${location.pathname}#/eod`].join('\n');
+// what was done in each timer session that day, plus check-in and check-out
+async function eodExtras(r) {
+  const f = `${r.report_date}T00:00:00+05:30`, t = `${r.report_date}T23:59:59+05:30`;
+  const [logs, att] = await Promise.all([
+    q(sb.from('time_logs').select('task_id,activity,note,started_at').eq('employee_id', r.employee_id).gte('started_at', f).lte('started_at', t).order('started_at')).catch(() => []),
+    q(sb.from('attendance').select('check_in,check_out').eq('employee_id', r.employee_id).eq('work_date', r.report_date).maybeSingle()).catch(() => null)
+  ]);
+  const notes = {}; logs.forEach(l => { const n = (l.note || '').trim(); if (!n || !l.task_id) return; (notes[l.task_id] = notes[l.task_id] || []); n.split('\n').map(x => x.trim()).filter(Boolean).forEach(x => { if (!notes[l.task_id].includes(x)) notes[l.task_id].push(x); }); });
+  return { notes, att };
+}
+function eodParts(r, X = {}) {
+  const items = Array.isArray(r.tasks) ? r.tasks : [], tasks = items.filter(t => t.task_id), meets = items.filter(t => !t.task_id);
+  const sum = a => a.reduce((s, t) => s + (t.minutes || 0), 0), tM = sum(tasks), mM = sum(meets);
+  const byProj = {}; items.forEach(t => { const k = t.project || 'No project'; byProj[k] = (byProj[k] || 0) + (t.minutes || 0); });
+  const done = t => (X.notes?.[t.task_id] || []).join('; ') || richPlain(t.description || '').split('\n')[0].slice(0, 160);
+  const who = profileOf(r.employee_id).full_name || S.me.full_name || S.me.email;
+  const dateTxt = `${dayName(r.report_date)}, ${fmtDate(r.report_date)}`;
+  const att = X.att ? `In ${X.att.check_in ? fmtTime(X.att.check_in) : '—'}, out ${X.att.check_out ? fmtTime(X.att.check_out) : 'not yet'}` : '';
+  return { items, tasks, meets, tM, mM, byProj, done, who, dateTxt, att };
+}
+function eodEmailText(r, X) {
+  const P = eodParts(r, X), L = [];
+  L.push(`EOD REPORT`, `Name: ${P.who}`, `Date: ${P.dateTxt}`);
+  if (P.att) L.push(`Attendance: ${P.att}`);
+  L.push(`Time logged: ${hm(P.tM + P.mM)} (tasks ${hm(P.tM)}, meetings and calls ${hm(P.mM)})`, '');
+  if (Object.keys(P.byProj).length) { L.push('TIME BY PROJECT'); Object.entries(P.byProj).sort((a, b) => b[1] - a[1]).forEach(([k, m]) => L.push(`- ${k}: ${hm(m)}`)); L.push(''); }
+  L.push(`TASKS (${P.tasks.length})`);
+  if (P.tasks.length) P.tasks.forEach((t, i) => { L.push(`${i + 1}. ${t.title}${t.project ? ` [${t.project}]` : ''}`, `   Status: ${t.status_label || TSTATUS[t.status] || ''} | Time today: ${hm(t.minutes || 0)}`); const d = P.done(t); if (d) L.push(`   Done: ${d}`); });
+  else L.push('- None');
+  L.push('');
+  if (P.meets.length) { L.push(`MEETINGS AND CALLS (${P.meets.length})`); P.meets.forEach((t, i) => L.push(`${i + 1}. ${t.title}${t.project ? ` [${t.project}]` : ''}: ${hm(t.minutes || 0)}${t.description ? ` (${richPlain(t.description).split('\n')[0].slice(0, 120)})` : ''}`)); L.push(''); }
+  L.push('SUMMARY', richPlain(r.summary || '') || '-', '', 'BLOCKERS / HELP NEEDED', richPlain(r.blockers || '') || 'None', '', 'PLAN FOR TOMORROW', richPlain(r.tomorrow || '') || '-');
+  return L.join('\n');
+}
+// the same report as a formatted table, for pasting into an email
+function eodEmailHTML(r, X) {
+  const P = eodParts(r, X), td = 'border:1px solid #D5DBE3;padding:6px 10px;vertical-align:top;font-size:13px', th = td + ';background:#131C3F;color:#fff;text-align:left;font-weight:bold';
+  const para = s => esc(richPlain(s || '')).replace(/\n/g, '<br>');
+  const rows = P.items.map(t => `<tr><td style="${td}">${esc(t.project || 'No project')}</td><td style="${td}"><b>${esc(t.title)}</b>${t.task_id ? '' : ' <i>(meeting / call)</i>'}</td><td style="${td}">${esc(t.task_id ? (t.status_label || TSTATUS[t.status] || '') : '')}</td><td style="${td};text-align:right;white-space:nowrap">${hm(t.minutes || 0)}</td><td style="${td}">${esc(t.task_id ? P.done(t) : richPlain(t.description || '').split('\n')[0])}</td></tr>`).join('');
+  return `<div style="font-family:Arial,sans-serif;font-size:14px;color:#1B2430">
+    <p style="margin:0 0 4px"><b style="font-size:16px">EOD report: ${esc(P.who)}</b><br>${esc(P.dateTxt)}${P.att ? ` &nbsp;·&nbsp; ${esc(P.att)}` : ''}</p>
+    <p style="margin:0 0 12px"><b>Time logged: ${hm(P.tM + P.mM)}</b> (tasks ${hm(P.tM)}, meetings and calls ${hm(P.mM)})${Object.keys(P.byProj).length ? `<br>By project: ${Object.entries(P.byProj).sort((a, b) => b[1] - a[1]).map(([k, m]) => `${esc(k)} ${hm(m)}`).join(' · ')}` : ''}</p>
+    ${P.items.length ? `<table style="border-collapse:collapse;margin-bottom:14px"><tr><th style="${th}">Project</th><th style="${th}">Task / meeting</th><th style="${th}">Status</th><th style="${th}">Time</th><th style="${th}">What was done</th></tr>${rows}<tr><td style="${td}" colspan="3"><b>Total</b></td><td style="${td};text-align:right"><b>${hm(P.tM + P.mM)}</b></td><td style="${td}"></td></tr></table>` : '<p>No tasks logged.</p>'}
+    <p style="margin:0 0 10px"><b>Summary</b><br>${para(r.summary) || '-'}</p>
+    <p style="margin:0 0 10px"><b>Blockers / help needed</b><br>${para(r.blockers) || 'None'}</p>
+    <p style="margin:0"><b>Plan for tomorrow</b><br>${para(r.tomorrow) || '-'}</p></div>`;
 }
 function eodMailCard(r) {
   const to = eodRecipients(), sent = !!r.emailed_at;
   return `<div class="card eod-mail ${sent ? 'sent' : ''}" style="margin-bottom:20px"><div class="card-b" style="display:flex;gap:16px;align-items:center;flex-wrap:wrap">
     <div style="font-size:28px">${sent ? '✅' : '✉️'}</div>
-    <div style="flex:1;min-width:220px"><b>${sent ? `Emailed at ${fmtTime(r.emailed_at)}` : 'Last step: email your report'}</b>
-      <div class="task-sub">${sent ? 'You can send it again if you changed something.' : `Opens an email from your own Gmail, already written${to.length ? `, to ${esc(to.join(', '))}` : ''}. Just press Send.`}</div></div>
+    <div style="flex:1;min-width:240px"><b>${sent ? `Emailed at ${fmtTime(r.emailed_at)}` : 'Last step: email your report'}</b>
+      <div class="task-sub">${sent ? 'You can send it again if you changed something.' : `<b>Copy as table</b>, then paste into a new email${to.length ? ` to ${esc(to.join(', '))}` : ''}. Or <b>Open in Gmail</b> for a ready-written plain email.`}</div></div>
     <div style="display:flex;gap:8px;flex-wrap:wrap">
-      <button class="btn ${sent ? '' : 'primary'}" data-eodmail="gmail">${icon('mail')}Open in Gmail</button>
-      <button class="btn" data-eodmail="copy">Copy text</button>
-      <button class="btn" data-eodmail="wa">WhatsApp</button>
-      <button class="btn link" data-eodmail="other">Other email app</button>
+      <button class="btn ${sent ? '' : 'primary'}" data-eodmail="copy">Copy as table</button>
+      <button class="btn" data-eodmail="gmail">${icon('mail')}Open in Gmail</button>
+      <button class="btn" data-eodmail="text">Copy as text</button>
     </div></div></div>`;
 }
 function bindEodMail(root, r) {
+  let X = null; eodExtras(r).then(x => X = x).catch(() => { });   // fetched now so the buttons respond instantly
+  const subject = () => `EOD – ${eodParts(r).who} – ${fmtDate(r.report_date)}`;
+  const mark = async () => { try { await q(sb.from('eod_reports').update({ emailed_at: new Date().toISOString(), email_error: null }).eq('id', r.id)); r.emailed_at = new Date().toISOString(); } catch { } };
   $$('[data-eodmail]', root).forEach(b => b.onclick = async () => {
-    const how = b.dataset.eodmail, to = eodRecipients().join(','), subject = `EOD – ${S.me.full_name || S.me.email} – ${fmtDate(r.report_date)}`, text = eodEmailText(r);
-    if (how === 'gmail') window.open(`https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(to)}&su=${encodeURIComponent(subject)}&body=${encodeURIComponent(text)}`, '_blank', 'noopener');
-    if (how === 'other') location.href = `mailto:${to}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(text)}`;
-    if (how === 'wa') window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, '_blank', 'noopener');
-    if (how === 'copy') { try { await navigator.clipboard.writeText(`${subject}\n\n${text}`); toast('Report copied. Paste it into your email.'); } catch { toast('Could not copy. Use Open in Gmail instead.', 'bad'); } }
-    if (how !== 'copy') {   // remember that it went out, so managers see it on Team reports
-      try { await q(sb.from('eod_reports').update({ emailed_at: new Date().toISOString(), email_error: null }).eq('id', r.id)); r.emailed_at = new Date().toISOString(); } catch { }
-      if (how === 'gmail' || how === 'other') setTimeout(() => { if (location.hash.startsWith('#/eod')) route(); }, 1500);
-    }
+    const how = b.dataset.eodmail, to = eodRecipients().join(','), text = eodEmailText(r, X);
+    if (how === 'gmail') { window.open(`https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(to)}&su=${encodeURIComponent(subject())}&body=${encodeURIComponent(text)}`, '_blank', 'noopener'); await mark(); setTimeout(() => { if (location.hash.startsWith('#/eod')) route(); }, 1500); return; }
+    try {
+      const html = how === 'copy' ? eodEmailHTML(r, X) : null;
+      if (navigator.clipboard && window.isSecureContext) {
+        if (html && window.ClipboardItem) await navigator.clipboard.write([new ClipboardItem({ 'text/html': new Blob([html], { type: 'text/html' }), 'text/plain': new Blob([text], { type: 'text/plain' }) })]);
+        else await navigator.clipboard.writeText(text);
+      } else {   // older browsers: copy from a hidden box
+        const box = document.createElement('div'); box.contentEditable = 'true'; box.style.cssText = 'position:fixed;left:-9999px;top:0;white-space:pre-wrap';
+        if (html) box.innerHTML = html; else box.textContent = text;
+        document.body.appendChild(box); const rg = document.createRange(); rg.selectNodeContents(box); const sel = getSelection(); sel.removeAllRanges(); sel.addRange(rg);
+        const ok = document.execCommand('copy'); sel.removeAllRanges(); box.remove(); if (!ok) throw new Error('copy');
+      }
+      await mark();
+      toast(`Copied. Paste it into a new email${to ? ` to ${to.split(',')[0]}${to.includes(',') ? '…' : ''}` : ''} with the subject “${subject()}”.`);
+    } catch { toast('Could not copy. Use Open in Gmail instead.', 'bad'); }
   });
 }
 function eodView(r, info = {}) {
@@ -4170,8 +4215,8 @@ function openInvoice(inv, B) {
   const I = inv ? JSON.parse(JSON.stringify(inv)) : { client_id: '', bill_to: {}, invoice_date: today, terms: st.terms || 'Due on Receipt', due_date: addDays(today, st.due_days || 0), items: [], gst_rate: Number(st.gst_rate ?? 18), intra_state: true, period_from: `${prevYm}-01`, period_to: monthBounds(prevYm).last, notes: '' };
   const mOpt = (sel) => months.map(m => `<option value="${m}" ${m === sel ? 'selected' : ''}>${ymLabel(m)}</option>`).join('');
   const lineRow = (it, i) => `<tr data-line="${i}">
-      <td><textarea data-k="description" rows="2" ${locked ? 'disabled' : ''}>${esc(it.description || '')}</textarea>${it.hint ? `<div class="task-sub" style="margin-top:2px">${esc(it.hint)}</div>` : ''}</td>
-      <td><input data-k="qty" type="number" step="0.25" min="0" value="${it.qty ?? ''}" style="width:80px" ${locked ? 'disabled' : ''}></td>
+      <td><textarea data-k="description" rows="2" placeholder="e.g. Website development for Suvarna Energy Partners" ${locked ? 'disabled' : ''}>${esc(it.description || '')}</textarea>${it.hint ? `<div class="task-sub" style="margin-top:2px">${esc(it.hint)}</div>` : ''}</td>
+      <td><input data-k="qty" type="number" step="any" min="0" value="${it.qty ?? ''}" style="width:80px" ${locked ? 'disabled' : ''}>${it.unit === 'hrs' ? '<div class="task-sub">hours</div>' : ''}</td>
       <td><input data-k="rate" type="number" step="50" min="0" value="${it.rate ?? ''}" style="width:96px" ${locked ? 'disabled' : ''}></td>
       <td class="num"><b data-amt>${inr(it.amount || 0)}</b></td>
       <td>${locked ? '' : `<button class="x-btn" data-rm="${i}" title="Remove line" aria-label="Remove line">${icon('trash')}</button>`}</td></tr>`;
@@ -4188,7 +4233,7 @@ function openInvoice(inv, B) {
           <div class="field" style="margin:0"><label for="iv-round">Hours</label><select id="iv-round" data-nosearch><option value="1">Round to whole hours</option><option value="0.5">Round to ½ hour</option><option value="0">Exact (2 decimals)</option></select></div>
           <button class="btn" id="iv-fill" type="button">⏱ Fill from logged hours</button><span class="task-sub" id="iv-fillnote"></span></div></div>`}
       </div>
-      <div class="table-wrap" style="margin-top:14px;border:1px solid var(--line);border-radius:10px"><table class="inv-lines"><thead><tr><th>Description</th><th>Qty (hrs)</th><th>Rate (₹)</th><th class="num">Amount</th><th></th></tr></thead><tbody id="iv-lines"></tbody></table></div>
+      <div class="table-wrap" style="margin-top:14px;border:1px solid var(--line);border-radius:10px"><table class="inv-lines"><thead><tr><th>Description</th><th>Qty</th><th>Rate (₹)</th><th class="num">Amount</th><th></th></tr></thead><tbody id="iv-lines"></tbody></table></div>
       ${locked ? '' : '<button class="btn sm" id="iv-addline" type="button" style="margin-top:8px">' + icon('plus') + 'Add line</button>'}
       <div class="form-grid" style="margin-top:16px">
         <div class="field"><label for="iv-date">Invoice date</label><input id="iv-date" type="date" value="${esc(I.invoice_date)}" ${locked ? 'disabled' : ''}></div>
@@ -4221,7 +4266,7 @@ function openInvoice(inv, B) {
         const keep = collect(); close();
         editBilling(c, B, () => openInvoice({ ...(inv || {}), ...keep, id: inv?.id, status: inv?.status || 'draft', number: inv?.number || null, __new: isNew }, B));
       };
-      const paintLines = () => { $('#iv-lines', root).innerHTML = I.items.map(lineRow).join('') || '<tr><td colspan="5" class="empty">No lines yet. Press “Fill from logged hours”, or Add line.</td></tr>';
+      const paintLines = () => { $('#iv-lines', root).innerHTML = I.items.map(lineRow).join('') || '<tr><td colspan="5" class="empty">No lines yet. Press “Fill from logged hours” to bill hours, or Add line for a fixed-price item (Qty 1, Rate = the price).</td></tr>';
         $$('[data-line]', root).forEach(tr => { const i = +tr.dataset.line;
           $$('[data-k]', tr).forEach(inp => inp.oninput = () => { const it = I.items[i]; it[inp.dataset.k] = inp.dataset.k === 'description' ? inp.value : (inp.value === '' ? null : Number(inp.value)); it.amount = r2((Number(it.qty) || 0) * (Number(it.rate) || 0)); $('[data-amt]', tr).textContent = inr(it.amount); paintSum(); }); });
         $$('[data-rm]', root).forEach(b => b.onclick = () => { I.items.splice(+b.dataset.rm, 1); paintLines(); });
@@ -4237,7 +4282,7 @@ function openInvoice(inv, B) {
       $('#iv-client', root) && ($('#iv-client', root).onchange = paintBill);
       $('#iv-tax', root) && ($('#iv-tax', root).onchange = paintSum);
       $('#iv-date', root) && ($('#iv-date', root).onchange = e => { if (!inv) $('#iv-due', root).value = addDays(e.target.value, st.due_days || 0); });
-      $('#iv-addline', root) && ($('#iv-addline', root).onclick = () => { const b = billOf(); I.items.push({ description: b?.item_name || st.default_item || '', qty: null, rate: b?.hourly_rate ?? st.default_rate ?? null, unit: 'hrs', amount: 0 }); paintLines(); });
+      $('#iv-addline', root) && ($('#iv-addline', root).onclick = () => { I.items.push({ description: '', qty: 1, rate: null, unit: '', amount: 0 }); paintLines(); setTimeout(() => { const t = $$('#iv-lines textarea', root).pop(); t && t.focus(); }, 30); });
       $('#iv-fill', root) && ($('#iv-fill', root).onclick = async () => {
         const c = B.clients.find(x => x.id === $('#iv-client', root).value); if (!c) return toast('Choose the client first', 'bad');
         let fromM = $('#iv-from', root).value, toM = $('#iv-to', root).value; if (fromM > toM) [fromM, toM] = [toM, fromM];
@@ -4303,10 +4348,11 @@ const INV_CSS = `*{box-sizing:border-box}body{font-family:Figtree,Arial,sans-ser
   td{padding:9px 8px;border-bottom:1px solid #E3E7EC;vertical-align:top}td.d{white-space:pre-line}td .p{display:block;color:#5B6577;font-size:10.5px}
   .sum{display:flex;justify-content:space-between;gap:24px;margin-top:14px}.words{max-width:55%;color:#4A5565}.words b{color:#1B2430}
   .tot{min-width:280px;display:grid;grid-template-columns:1fr auto;gap:6px 18px}.tot span{text-align:right;color:#4A5565}.tot b{text-align:right}.tot .g{border-top:1px solid #1B2430;padding-top:6px;font-size:14px;color:#1B2430}
-  .bank{margin-top:26px;border-top:1px solid #E3E7EC;padding-top:14px;white-space:pre-line}.bank .h{font-weight:700;margin-bottom:4px}
+  .bank{margin-top:22px;border:1px solid #E3E7EC;border-radius:6px;padding:12px 16px;white-space:pre-line;background:#FAFBFC;-webkit-print-color-adjust:exact;print-color-adjust:exact}.bank .h{font-weight:700;margin-bottom:4px}
+  .keep{break-inside:avoid;page-break-inside:avoid}tr{break-inside:avoid;page-break-inside:avoid}thead{display:table-header-group}
   .note{margin-top:14px;color:#4A5565;white-space:pre-line}.foot{margin-top:28px;text-align:center;color:#8A94A6;font-size:11px}
   .stamp{position:absolute;top:120px;left:50%;transform:translateX(-50%) rotate(-18deg);font-size:80px;font-weight:800;color:rgba(181,58,43,.12);letter-spacing:.1em;pointer-events:none}
-  .hint{font-family:Arial,sans-serif;text-align:center;color:#5B6577;font-size:13px;padding:10px;background:#FCF1DE}@media print{.hint{display:none}.inv{padding:0}}`;
+  .hint{font-family:Arial,sans-serif;text-align:center;color:#5B6577;font-size:13px;padding:10px;background:#FCF1DE}@page{size:A4;margin:14mm 14mm 16mm}@media print{.hint{display:none}.inv{padding:0}}`;
 function invoiceHTML(inv, st) {
   const co = Object.keys(inv.company || {}).length ? inv.company : { name: st.company_name, address: st.address, phone: st.phone, email: st.email, gstin: st.gstin, pan: st.pan, bank_name: st.bank_name, account_name: st.account_name, account_no: st.account_no, ifsc: st.ifsc, branch: st.branch, account_type: st.account_type, footer_note: st.footer_note };
   const b = inv.bill_to || {}, g = Number(inv.gst_rate || 0), intra = inv.intra_state !== false, items = inv.items || [];
@@ -4320,12 +4366,12 @@ function invoiceHTML(inv, st) {
     <table><thead><tr><th style="width:28px">#</th><th>Description</th><th class="n">Qty</th><th class="n">Rate</th>${g ? (intra ? `<th class="n">CGST</th><th class="n">SGST</th>` : `<th class="n">IGST</th>`) : ''}<th class="n">Amount</th></tr></thead><tbody>
       ${items.map((it, i) => { const a = r2(it.amount); return `<tr><td>${i + 1}</td><td class="d">${esc(it.description || '')}</td><td class="n">${num(it.qty)}</td><td class="n">${money2(it.rate)}</td>${g ? (intra ? `<td class="n">${money2(r2(a * g / 200))}<span class="p">${g / 2}%</span></td><td class="n">${money2(r2(a * g / 200))}<span class="p">${g / 2}%</span></td>` : `<td class="n">${money2(r2(a * g / 100))}<span class="p">${g}%</span></td>`) : ''}<td class="n">${money2(a)}</td></tr>`; }).join('')}
     </tbody></table>
-    <div class="sum"><div class="words">Total In Words:<br><b>${esc(inWords(inv.total))}</b></div>
+    <div class="keep"><div class="sum"><div class="words">Total In Words:<br><b>${esc(inWords(inv.total))}</b></div>
       <div class="tot"><span>Sub Total</span><b>${money2(inv.subtotal)}</b>${g ? (intra ? `<span>CGST${g / 2} (${g / 2}%)</span><b>${money2(inv.cgst)}</b><span>SGST${g / 2} (${g / 2}%)</span><b>${money2(inv.sgst)}</b>` : `<span>IGST${g} (${g}%)</span><b>${money2(inv.igst)}</b>`) : ''}<span class="g"><b>Total</b></span><b class="g">${inr(inv.total)}</b>${inv.status === 'paid' ? `<span>Payment received</span><b>(-) ${inr(inv.paid_amount ?? inv.total)}</b>` : ''}<span class="g"><b>Balance Due</b></span><b class="g">${inr(due)}</b></div></div>
     ${inv.notes ? `<div class="note">${esc(inv.notes)}</div>` : ''}
     ${co.account_no ? `<div class="bank"><div class="h">Bank Details for Payment</div>Beneficiary Name - ${esc(co.account_name || co.name || '')}\nBank name: ${esc(co.bank_name || '')}\nAccount no.: ${esc(co.account_no)}\nIFSC / SWIFT CODE: ${esc(co.ifsc || '')}${co.branch ? `\nBranch Name: ${esc(co.branch)}` : ''}${co.account_type ? `\nAccount Type : ${esc(co.account_type)}` : ''}${co.pan ? `\nPAN - ${esc(co.pan)}` : ''}</div>` : ''}
     ${co.footer_note ? `<div class="note">${esc(co.footer_note)}</div>` : ''}
-    <div class="foot">This is a computer-generated invoice.</div></div>`;
+    <div class="foot">This is a computer-generated invoice.</div></div></div>`;
 }
 const money2 = n => Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const fmtNum = d => d ? String(d).slice(0, 10).split('-').reverse().join('/') : '';
