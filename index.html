@@ -633,12 +633,17 @@ select.mini{width:auto;padding:5px 8px;font-size:13px}
 
 /* ---------- Observer (view-only) ---------- */
 body.ro .btn.primary:not(.ro-ok), body.ro .btn.ok:not(.ro-ok), body.ro .btn.danger:not(.ro-ok), body.ro .x-btn, body.ro .t-act, body.ro #pj-new, body.ro [data-newfor],
-body.ro #pv-add, body.ro #pv-edit, body.ro #pv-live, body.ro #tk-new, body.ro #t-new, body.ro [data-addtime], body.ro .timer-pill,
+body.ro #pv-add, body.ro #pv-move, body.ro #pv-edit, body.ro #pv-live, body.ro #tk-new, body.ro #t-new, body.ro [data-addtime], body.ro .timer-pill,
 body.ro #pj-addcall, body.ro .doc-add, body.ro [data-add], body.ro #home-addtime, body.ro #eod-addtime, body.ro #ts-add, body.ro #tk-addtime,
 body.ro #t-addtime, body.ro #cp-proj, body.ro #kb-new, body.ro #kb-new2, body.ro .cm-new, body.ro [data-ttab="time"], body.ro [data-snote],
 body.ro #pr-gen, body.ro #pr-pub, body.ro [data-psa], body.ro [data-psp], body.ro [data-psu], body.ro [data-psd], body.ro .req-act,
 body.ro #h-form, body.ro [data-save-lt], body.ro [data-restore], body.ro [data-del-h], body.ro #e-add, body.ro #ld-new, body.ro #cl-new { display:none !important }
 body.ro .ro-lock .dialog-f .btn.primary:not(.ro-ok), body.ro .ro-lock .dialog-f .btn.danger:not(.ro-ok) { display:none !important }
+/* ---------- v25: invoices, EOD email ---------- */
+.inv-lines td{vertical-align:top}.inv-lines textarea{width:100%;min-width:280px;min-height:86px;font-size:13.5px;line-height:1.45}
+.inv-sum{display:grid;grid-template-columns:1fr auto;gap:6px 24px;max-width:380px;margin:16px 0 0 auto;font-variant-numeric:tabular-nums}
+.inv-sum span{color:var(--ink-3);text-align:right}.inv-sum b{text-align:right}.inv-sum .tot{display:contents}.inv-sum .tot b,.inv-sum .tot span{font-size:17px;color:var(--ink);border-top:1px solid var(--line);padding-top:6px}
+.eod-mail{border-left:4px solid var(--brand)}.eod-mail.sent{border-left-color:var(--ok)}
 /* ---------- v21: projects by client, go-live, timeline, work log, sessions ---------- */
 .pg-tbl td,.pg-tbl th{padding:10px 14px}
 .pg-tbl tr.grp td{background:#F7F9FB;border-bottom:1px solid var(--line);padding:9px 14px}
@@ -1069,6 +1074,7 @@ function navItems() {
     { id: 'kb', label: 'Knowledge base', icon: 'book' },
     { id: 'payslips', label: 'My payslips', icon: 'wallet' },
     a && { id: 'payroll', label: 'Payroll', icon: 'wallet' },
+    a && { id: 'invoices', label: 'Invoices', icon: 'report' },
     a && { id: 'approvals', label: 'Approvals', icon: 'check' },
     m && { id: 'team', label: 'Team', icon: 'team' },
     a && { id: 'reports', label: 'Reports', icon: 'report' },
@@ -1875,6 +1881,57 @@ async function exportAttendance(fmt, reg, mode, label) {
 }
 
 /* ---------- Work reports (admins and project managers) ---------- */
+// people to show in a report: the current team plus anyone deactivated who has records in the period
+function reportPeople(D, base) {
+  if (!canSeeAll()) return base;
+  const has = new Set([...D.att.map(x => x.employee_id), ...D.eods.map(x => x.employee_id), ...D.logs.map(x => x.employee_id), ...D.done.map(x => x.assigned_to)]);
+  const extra = (S.allProfiles || S.profiles).filter(p => !p.is_active && !p.is_observer && has.has(p.id) && !base.some(b => b.id === p.id));
+  return base.concat(extra.map(p => ({ ...p, full_name: `${p.full_name || p.email} (inactive)` })));
+}
+/* Effort (minutes) per project per month, from task time and logged calls. Used by Reports → Effort and by invoices. */
+async function effortData(from, to, clientId = null) {
+  const f = `${from}T00:00:00+05:30`, t = `${to}T23:59:59+05:30`;
+  const [projects, clients, logs] = await Promise.all([
+    q(sb.from('projects').select('id,name,client,client_id')).catch(() => []),
+    q(sb.from('clients').select('id,name')).catch(() => []),
+    allRows(() => sb.from('time_logs').select('id,task_id,project_id,employee_id,started_at,ended_at,minutes,activity').gte('started_at', f).lte('started_at', t).not('ended_at', 'is', null))
+  ]);
+  const tids = [...new Set(logs.map(l => l.task_id).filter(Boolean))];
+  const tasks = tids.length ? await inChunks(tids, ch => sb.from('tasks').select('id,project_id,project').in('id', ch)).catch(() => []) : [];
+  const tOf = new Map(tasks.map(x => [x.id, x])), pOf = new Map(projects.map(p => [p.id, p]));
+  const rows = new Map();
+  logs.forEach(l => {
+    const pid = l.task_id ? tOf.get(l.task_id)?.project_id : l.project_id, p = pid ? pOf.get(pid) : null;
+    if (clientId && p?.client_id !== clientId) return;
+    const key = p ? p.id : 'none', m = istDate(new Date(l.started_at)).slice(0, 7), mins = logMinutes(l);
+    if (!rows.has(key)) rows.set(key, { id: p?.id || null, name: p?.name || 'No project', client_id: p?.client_id || null, client: p ? (clients.find(c => c.id === p.client_id)?.name || p.client || 'Internal (no client)') : 'Internal (no client)', byMonth: {}, taskByMonth: {}, callByMonth: {}, people: {}, total: 0, taskM: 0, callM: 0 });
+    const r = rows.get(key);
+    r.byMonth[m] = (r.byMonth[m] || 0) + mins; r.total += mins; r.people[l.employee_id] = (r.people[l.employee_id] || 0) + mins;
+    if (l.task_id) { r.taskM += mins; r.taskByMonth[m] = (r.taskByMonth[m] || 0) + mins; } else { r.callM += mins; r.callByMonth[m] = (r.callByMonth[m] || 0) + mins; }
+  });
+  return { rows: [...rows.values()], logs };
+}
+/* Monthly report for every member, in one Excel file (one sheet per person) */
+async function exportAllMembersMonth(ym, people) {
+  await loadXLSX();
+  const today = istDate(), { first, last } = monthBounds(ym), end = last > today ? today : last;
+  const D = await workData(first, end), dates = datesBetween(first, end), wb = XLSX.utils.book_new(), lab = dObj(first).toLocaleDateString('en-IN', { month: 'long', year: 'numeric' });
+  const list = reportPeople(D, people), summary = [];
+  const sheets = list.map(p => {
+    const days = dates.map(d => personDay(p, d, D)), working = days.filter(d => d.code && !['H', 'WO'].includes(d.code)).length;
+    const proj = {}; days.forEach(d => Object.entries(d.byProj).forEach(([k, m]) => proj[k] = (proj[k] || 0) + m));
+    const mins = days.reduce((s, d) => s + d.mins, 0), done = days.reduce((s, d) => s + d.done.length, 0);
+    summary.push([p.full_name, days.filter(d => ['P', 'LT', 'M'].includes(d.code)).length, working, days.filter(d => d.code === 'LT').length, days.filter(d => ['L', 'HD'].includes(d.code)).length, days.filter(d => d.code === 'A').length, done, +(mins / 60).toFixed(2), days.filter(d => d.eod).length, Object.entries(proj).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([k, m]) => `${k} (${(m / 60).toFixed(1)}h)`).join('; ')]);
+    return [p.full_name, [[`${p.full_name}: ${lab}`], [],
+      ['Date', 'Day', 'Attendance', 'Check in', 'Check out', 'Tasks completed', 'Completed tasks', 'Projects (hours)', 'Time logged (hours)', 'EOD summary', 'Plan for tomorrow', 'Blockers'],
+      ...days.filter(d => d.code || d.done.length || d.mins || d.eod).map(d => [fmtDate(d.date), dayName(d.date), CODES[d.code] || '', d.a?.check_in ? fmtTime(d.a.check_in) : '', d.a?.check_out ? fmtTime(d.a.check_out) : '', d.done.length, d.done.map(x => x.title).join('; '), Object.entries(d.byProj).map(([k, m]) => `${k} ${(m / 60).toFixed(1)}`).join('; '), +(d.mins / 60).toFixed(2), richPlain(d.eod?.summary || ''), richPlain(d.eod?.tomorrow || ''), richPlain(d.eod?.blockers || '')]),
+      [], ['Project', 'Hours'], ...Object.entries(proj).sort((a, b) => b[1] - a[1]).map(([k, m]) => [k, +(m / 60).toFixed(2)])]];
+  });
+  XLSX.utils.book_append_sheet(wb, xsheet([[`Team: ${lab}`], [], ['Employee', 'Days present', 'Working days', 'Late', 'Leave days', 'Absent', 'Tasks completed', 'Time logged (hours)', 'EOD reports', 'Main projects'], ...summary], [24, 12, 12, 7, 10, 8, 14, 16, 11, 60]), 'Summary');
+  const used = new Set(['Summary']);
+  sheets.forEach(([n, rows]) => { let nm = n.replace(/[\\/?*[\]:]/g, '').slice(0, 28) || 'Person', i = 2; while (used.has(nm)) nm = nm.slice(0, 26) + ' ' + i++; used.add(nm); XLSX.utils.book_append_sheet(wb, xsheet(rows, [13, 6, 12, 10, 10, 9, 50, 34, 10, 60, 40, 30]), nm); });
+  XLSX.writeFile(wb, `Sharvii-Monthly-reports-${ym}.xlsx`);
+}
 async function workData(from, to) {
   const f = `${from}T00:00:00+05:30`, t = `${to}T23:59:59+05:30`;
   const [att, eods, done, logs, leaves] = await Promise.all([
@@ -1911,7 +1968,7 @@ const attChip = d => d.code === 'P' || d.code === 'LT' ? `<span class="pill ${d.
 async function workReports(el) {
   const mode = S.wrMode || 'daily', today = istDate();
   const people = teamList();
-  const head = `<div class="toolbar"><div class="field"><label>Report</label><div class="seg">${[['daily', 'Daily'], ['person', 'Person'], ['team', 'Team month']].map(([v, l]) => `<button data-wr="${v}" class="${mode === v ? 'on' : ''}">${l}</button>`).join('')}</div></div><div id="wr-controls" style="display:flex;gap:12px;align-items:end;flex-wrap:wrap"></div><div class="grow"></div><div class="field"><label>Download</label><button class="btn primary ro-ok" id="wr-xlsx">${icon('download')}Excel</button></div></div><div id="wr-body"><div class="loading">Loading…</div></div>`;
+  const head = `<div class="toolbar"><div class="field"><label>Report</label><div class="seg">${[['daily', 'Daily'], ['week', 'Week'], ['person', 'Person'], ['team', 'Team month'], ['effort', 'Effort by project']].map(([v, l]) => `<button data-wr="${v}" class="${mode === v ? 'on' : ''}">${l}</button>`).join('')}</div></div><div id="wr-controls" style="display:flex;gap:12px;align-items:end;flex-wrap:wrap"></div><div class="grow"></div><div class="field"><label>Download</label><button class="btn primary ro-ok" id="wr-xlsx">${icon('download')}Excel</button></div></div><div id="wr-body"><div class="loading">Loading…</div></div>`;
   el.insertAdjacentHTML('beforeend', head);
   $$('[data-wr]', el).forEach(b => b.onclick = () => { S.wrMode = b.dataset.wr; route(); });
   const body = $('#wr-body'), ctl = $('#wr-controls');
@@ -1925,7 +1982,7 @@ async function workReports(el) {
     ctl.innerHTML = `<div class="field"><label for="wr-date">Date</label><input id="wr-date" type="date" value="${date}" max="${today}"></div>`;
     $('#wr-date').onchange = e => { S.wrDate = e.target.value; route(); };
     const D = await workData(date, date);
-    const days = people.map(p => personDay(p, date, D));
+    const days = reportPeople(D, people).map(p => personDay(p, date, D));
     const tot = { done: days.reduce((s, d) => s + d.done.length, 0), mins: days.reduce((s, d) => s + d.mins, 0), eod: days.filter(d => d.eod).length, present: days.filter(d => ['P', 'LT', 'M'].includes(d.code)).length };
     body.innerHTML = `<div class="stats"><div class="stat"><span>Present</span><b>${tot.present}/${people.length}</b></div><div class="stat"><span>Tasks completed</span><b>${tot.done}</b></div><div class="stat"><span>Time on tasks</span><b>${hm(tot.mins)}</b></div><div class="stat"><span>EOD reports</span><b>${tot.eod}/${tot.present || people.length}</b></div></div>
       <div class="wr-grid">${days.map(d => `<div class="card wr-card"><div class="card-h">${personLink(d.p, d.p.designation || '')}<div class="right" style="flex-wrap:wrap;justify-content:flex-end">${attChip(d)}${d.eod ? '<span class="pill ok">EOD ✓</span>' : ['P', 'LT', 'M'].includes(d.code) ? '<span class="pill warn">No EOD</span>' : ''}</div></div><div class="card-b">
@@ -1939,10 +1996,81 @@ async function workReports(el) {
       ...days.map(d => [date, d.p.full_name, CODES[d.code] || '', d.a ? fmtTime(d.a.check_in) : '', d.a?.check_out ? fmtTime(d.a.check_out) : '', d.a?.hours_worked ?? '', d.done.length, d.done.map(x => x.title).join('; '), Object.entries(d.byProj).map(([k, m]) => `${k} (${Math.round(m)}m)`).join('; '), Math.round(d.mins), d.eod ? 'Yes' : 'No', d.eod?.summary || '', d.eod?.tomorrow || '', d.eod?.blockers || ''])], [11, 22, 14, 10, 10, 10, 10, 50, 40, 12, 10, 50, 40, 30]]] });
   }
 
+  if (mode === 'week') {
+    const monday = d => { const x = dObj(d), k = (x.getDay() + 6) % 7; return addDays(d, -k); };
+    const ws = S.wrWeek || monday(today), we = addDays(ws, 6), end = we > today ? today : we;
+    const wlabel = `${fmtShort(ws)} – ${fmtDate(addDays(ws, 5))}`;
+    ctl.innerHTML = `<div class="field"><label>Week</label><div class="month-nav"><button class="btn sm icon-btn" data-wk="-7" aria-label="Previous week">${icon('back')}</button><b>${wlabel}</b><button class="btn sm icon-btn" data-wk="7" aria-label="Next week" ${addDays(ws, 7) > today ? 'disabled' : ''}>${icon('next')}</button></div></div>`;
+    $$('[data-wk]', ctl).forEach(b => b.onclick = () => { S.wrWeek = addDays(ws, +b.dataset.wk); route(); });
+    const D = await workData(ws, end), dates = datesBetween(ws, end);
+    const rows = reportPeople(D, people).map(p => {
+      const days = dates.map(d => personDay(p, d, D)), working = days.filter(d => d.code && !['H', 'WO'].includes(d.code));
+      const proj = {}; days.forEach(d => Object.entries(d.byProj).forEach(([k, m]) => proj[k] = (proj[k] || 0) + m));
+      const eodDue = days.filter(d => ['P', 'LT', 'M'].includes(d.code) || d.eod).length;   // a report is expected on every day they worked
+      return { p, days, working: working.length, present: days.filter(d => ['P', 'LT', 'M'].includes(d.code)).length, late: days.filter(d => d.code === 'LT').length,
+        leave: days.filter(d => ['L', 'HD'].includes(d.code)).length, absent: days.filter(d => d.code === 'A').length,
+        done: days.flatMap(d => d.done), mins: days.reduce((s, d) => s + d.mins, 0), eod: days.filter(d => d.eod).length, eodDue,
+        emailed: days.filter(d => d.eod?.emailed_at).length, blockers: days.filter(d => d.eod?.blockers).map(d => ({ date: d.date, text: richPlain(d.eod.blockers) })), proj };
+    });
+    const projTot = {}; rows.forEach(r => Object.entries(r.proj).forEach(([k, m]) => projTot[k] = (projTot[k] || 0) + m));
+    const T = { done: rows.reduce((s, r) => s + r.done.length, 0), mins: rows.reduce((s, r) => s + r.mins, 0), eod: rows.reduce((s, r) => s + r.eod, 0), eodDue: rows.reduce((s, r) => s + r.eodDue, 0), late: rows.reduce((s, r) => s + r.late, 0) };
+    const missing = rows.filter(r => r.eod < r.eodDue), blockers = rows.flatMap(r => r.blockers.map(b => ({ ...b, p: r.p })));
+    const maxP = Math.max(1, ...Object.values(projTot));
+    body.innerHTML = `<div class="stats"><div class="stat"><span>Tasks completed</span><b>${T.done}</b></div><div class="stat"><span>Time logged</span><b>${hm(T.mins)}</b></div>
+        <div class="stat"><span>EOD reports</span><b class="${T.eod < T.eodDue ? 'overdue' : ''}">${T.eod}/${T.eodDue}</b><small>${T.eodDue ? Math.round(T.eod / T.eodDue * 100) : 0}% submitted</small></div>
+        <div class="stat"><span>Late check-ins</span><b>${T.late}</b></div><div class="stat"><span>Blockers raised</span><b class="${blockers.length ? 'overdue' : ''}">${blockers.length}</b></div></div>
+      ${missing.length ? `<div class="nudge" style="border-left-color:var(--warn)"><div style="flex:1"><b>Missing EOD reports this week</b><div class="task-sub">${missing.map(r => `${esc(r.p.full_name)} (${r.eodDue - r.eod})`).join(', ')}</div></div></div>` : ''}
+      <div class="card"><div class="card-h"><h2>Week summary</h2><span class="sub">${wlabel}</span></div><div class="table-wrap"><table><thead><tr><th>Person</th><th>Present</th><th>Late</th><th>Leave</th><th>Tasks done</th><th>Time logged</th><th>EOD</th><th>Main projects</th></tr></thead><tbody>
+        ${rows.map(r => `<tr><td>${personLink(r.p, r.p.designation || '')}</td><td class="num">${r.present}/${r.working}</td><td class="num">${r.late || '0'}</td><td class="num">${r.leave + r.absent ? `${r.leave ? r.leave + ' leave' : ''}${r.absent ? `${r.leave ? ', ' : ''}<span style="color:var(--bad)">${r.absent} absent</span>` : ''}` : '0'}</td>
+          <td class="num"><b>${r.done.length}</b></td><td class="num">${hm(r.mins)}</td><td class="num"><span class="pill ${r.eod >= r.eodDue ? 'ok' : r.eod ? 'warn' : 'bad'}">${r.eod}/${r.eodDue}</span></td>
+          <td style="white-space:normal;min-width:180px" class="task-sub">${Object.entries(r.proj).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k, m]) => `${esc(k)} ${hm(m)}`).join(', ') || '—'}</td></tr>`).join('')}
+      </tbody></table></div></div>
+      <div class="grid g-2" style="margin-top:20px">
+        <div class="card"><div class="card-h"><h2>Where the time went</h2><span class="sub">All projects this week</span></div><div class="card-b">${Object.entries(projTot).sort((a, b) => b[1] - a[1]).map(([k, m]) => `<div class="wr-bar"><div class="wr-bar-h"><b>${esc(k)}</b><span class="task-sub">${hm(m)}</span></div><div class="prog" style="margin:4px 0 10px"><span style="width:${Math.round(m / maxP * 100)}%"></span></div></div>`).join('') || '<div class="empty">No time logged this week.</div>'}</div></div>
+        <div class="card"><div class="card-h"><h2>Completed this week</h2><span class="sub">${T.done} tasks</span></div><div class="card-b" style="max-height:420px;overflow:auto">${rows.filter(r => r.done.length).map(r => `<div class="wr-sec"><b>${esc(r.p.full_name)}</b><ul>${r.done.map(x => `<li>${esc(x.title)} <span class="task-sub">${esc(projName(x) || '')}</span></li>`).join('')}</ul></div>`).join('') || '<div class="empty">Nothing marked done this week.</div>'}
+          ${blockers.length ? `<div class="wr-sec"><b style="color:var(--bad)">Blockers raised</b><ul>${blockers.map(b => `<li><b>${esc(b.p.full_name)}</b>, ${fmtShort(b.date)}: ${esc(b.text)}</li>`).join('')}</ul></div>` : ''}</div></div></div>`;
+    exportRows = () => ({ name: `Weekly-summary-${ws}`, sheets: [
+      ['Week summary', [['Week', 'Employee', 'Days present', 'Working days', 'Late', 'Leave days', 'Absent', 'Tasks completed', 'Time logged (hours)', 'EOD submitted', 'EOD expected', 'EOD emailed', 'Main projects'],
+        ...rows.map(r => [wlabel, r.p.full_name, r.present, r.working, r.late, r.leave, r.absent, r.done.length, +(r.mins / 60).toFixed(2), r.eod, r.eodDue, r.emailed, Object.entries(r.proj).sort((a, b) => b[1] - a[1]).map(([k, m]) => `${k} (${(m / 60).toFixed(1)}h)`).join('; ')])], [24, 20, 12, 12, 8, 10, 8, 14, 16, 13, 12, 11, 50]],
+      ['By project', [['Project', 'Hours'], ...Object.entries(projTot).sort((a, b) => b[1] - a[1]).map(([k, m]) => [k, +(m / 60).toFixed(2)])], [40, 10]],
+      ['Tasks completed', [['Employee', 'Task', 'Project', 'Completed'], ...rows.flatMap(r => r.done.map(x => [r.p.full_name, x.title, projName(x) || '', fmtDate(dayOf(x.completed_at))]))], [20, 50, 26, 14]],
+      ['EOD reports', [['Date', 'Employee', 'Summary', 'Blockers', 'Plan for tomorrow', 'Emailed'], ...D.eods.slice().sort((a, b) => a.report_date.localeCompare(b.report_date)).map(e => [e.report_date, nameOf(e.employee_id), richPlain(e.summary || ''), richPlain(e.blockers || ''), richPlain(e.tomorrow || ''), e.emailed_at ? 'Yes' : 'No'])], [12, 20, 60, 30, 40, 9]]] });
+  }
+
+  if (mode === 'effort') {
+    const shiftYm = (ym, n) => { const [y, m] = ym.split('-').map(Number), d = new Date(y, m - 1 + n, 1); return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}`; };
+    const toM = S.efTo || today.slice(0, 7), fromM = S.efFrom || shiftYm(toM, -2);
+    const months = []; for (let m = fromM; m <= toM && months.length < 24; m = shiftYm(m, 1)) months.push(m);
+    const mOpts = sel => Array.from({ length: 24 }, (_, i) => shiftYm(today.slice(0, 7), -i)).map(m => `<option value="${m}" ${m === sel ? 'selected' : ''}>${dObj(m + '-01').toLocaleDateString('en-IN', { month: 'short', year: 'numeric' })}</option>`).join('');
+    ctl.innerHTML = `<div class="field"><label for="ef-from">From</label><select id="ef-from" data-nosearch>${mOpts(fromM)}</select></div><div class="field"><label for="ef-to">To</label><select id="ef-to" data-nosearch>${mOpts(toM)}</select></div>`;
+    $('#ef-from').onchange = e => { S.efFrom = e.target.value; if (S.efFrom > toM) S.efTo = S.efFrom; route(); };
+    $('#ef-to').onchange = e => { S.efTo = e.target.value; if (fromM > S.efTo) S.efFrom = S.efTo; route(); };
+    const E = await effortData(`${months[0]}-01`, monthBounds(months[months.length - 1]).last);
+    const maxCell = Math.max(1, ...E.rows.flatMap(r => months.map(m => r.byMonth[m] || 0)));
+    const cell = m => m ? `<td class="num" style="background:color-mix(in srgb, var(--brand) ${Math.round(8 + m / maxCell * 40)}%, #fff)">${(m / 60).toFixed(1)}</td>` : '<td class="num muted">–</td>';
+    const groups = {}; E.rows.forEach(r => (groups[r.client] = groups[r.client] || []).push(r));
+    const gNames = Object.keys(groups).sort((a, b) => (a === 'Internal (no client)') - (b === 'Internal (no client)') || a.localeCompare(b));
+    const tot = E.rows.reduce((s, r) => s + r.total, 0);
+    body.innerHTML = `<div class="stats"><div class="stat"><span>Total effort</span><b>${hm(tot)}</b></div><div class="stat"><span>On tasks</span><b>${hm(E.rows.reduce((s, r) => s + r.taskM, 0))}</b></div><div class="stat"><span>Calls & meetings</span><b>${hm(E.rows.reduce((s, r) => s + r.callM, 0))}</b></div><div class="stat"><span>Projects worked on</span><b>${E.rows.length}</b></div></div>
+      <div class="card"><div class="card-h"><h2>Effort by client and project</h2><span class="sub">Hours, from the timer, added time and logged calls. Click a project to open it.</span></div>
+        <div class="table-wrap"><table class="reg" style="width:100%"><thead><tr><th class="namec" style="min-width:240px">Client / project</th>${months.map(m => `<th style="min-width:70px">${dObj(m + '-01').toLocaleDateString('en-IN', { month: 'short', year: '2-digit' })}</th>`).join('')}<th class="tot">Total h</th><th class="tot">Calls h</th><th style="text-align:left">People</th></tr></thead><tbody>
+        ${gNames.map(g => { const rs = groups[g], gt = m => rs.reduce((s, r) => s + (r.byMonth[m] || 0), 0);
+          return `<tr style="background:#F7F9FB"><td class="namec"><b>${esc(g)}</b></td>${months.map(m => `<td class="num"><b>${gt(m) ? (gt(m) / 60).toFixed(1) : '–'}</b></td>`).join('')}<td class="tot"><b>${(rs.reduce((s, r) => s + r.total, 0) / 60).toFixed(1)}</b></td><td class="tot">${(rs.reduce((s, r) => s + r.callM, 0) / 60).toFixed(1)}</td><td></td></tr>`
+            + rs.sort((a, b) => b.total - a.total).map(r => `<tr><td class="namec" style="padding-left:26px">${r.id ? `<a class="plink" href="#/project/${r.id}">${esc(r.name)}</a>` : esc(r.name)}</td>${months.map(m => cell(r.byMonth[m] || 0)).join('')}<td class="tot">${(r.total / 60).toFixed(1)}</td><td class="tot">${(r.callM / 60).toFixed(1)}</td><td class="task-sub" style="white-space:normal;min-width:200px;text-align:left">${Object.entries(r.people).sort((a, b) => b[1] - a[1]).map(([id, m]) => `${esc(nameOf(id))} ${(m / 60).toFixed(1)}h`).join(', ')}</td></tr>`).join(''); }).join('') || `<tr><td class="empty" colspan="${months.length + 4}">No time logged in these months.</td></tr>`}
+        </tbody></table></div></div>
+      <p class="muted" style="font-size:13px;margin-top:10px">Time without a project (general tasks, internal meetings) is listed under “Internal (no client)”. ${isAdmin() ? 'Invoices use these same hours.' : ''}</p>`;
+    exportRows = () => ({ name: `Effort-by-project-${months[0]}-to-${months[months.length - 1]}`, sheets: [
+      ['Effort by project', [['Client', 'Project', ...months.map(m => dObj(m + '-01').toLocaleDateString('en-IN', { month: 'short', year: 'numeric' })), 'Total hours', 'Task hours', 'Calls hours'],
+        ...gNames.flatMap(g => groups[g].map(r => [g, r.name, ...months.map(m => +((r.byMonth[m] || 0) / 60).toFixed(2)), +(r.total / 60).toFixed(2), +(r.taskM / 60).toFixed(2), +(r.callM / 60).toFixed(2)]))], [26, 34, ...months.map(() => 11), 12, 11, 11]],
+      ['By person', [['Client', 'Project', 'Person', 'Hours'], ...gNames.flatMap(g => groups[g].flatMap(r => Object.entries(r.people).map(([id, m]) => [g, r.name, nameOf(id), +(m / 60).toFixed(2)])))], [26, 34, 22, 10]]] });
+  }
   if (mode === 'person') {
+    if (canSeeAll()) people.push(...(S.allProfiles || S.profiles).filter(p => !p.is_active && !p.is_observer && !people.some(x => x.id === p.id)).map(p => ({ ...p, full_name: `${p.full_name || p.email} (inactive)` })));
     const ym = S.wrMonth || today.slice(0, 7), who = S.wrWho && people.some(p => p.id === S.wrWho) ? S.wrWho : people[0]?.id;
     ctl.innerHTML = `<div class="field" style="min-width:200px"><label for="wr-who">Person</label><select id="wr-who">${people.map(p => `<option value="${p.id}" ${p.id === who ? 'selected' : ''}>${esc(p.full_name || p.email)}</option>`).join('')}</select></div>`;
     monthNav(ym, 'wrMonth');
+    ctl.insertAdjacentHTML('beforeend', `<div class="field"><label>&nbsp;</label><button class="btn ro-ok" id="wr-allm" title="One Excel file: a summary plus a sheet for every team member">${icon('download')}All members, this month</button></div>`);
+    $('#wr-allm').onclick = async e => { const b = e.currentTarget, h = b.innerHTML; b.disabled = true; b.textContent = 'Preparing…'; try { await exportAllMembersMonth(ym, teamList()); toast('Monthly reports downloaded'); } catch (err) { toast(err.message, 'bad'); } b.disabled = false; b.innerHTML = h; };
     $('#wr-who').onchange = e => { S.wrWho = e.target.value; route(); };
     const p = profileOf(who), { first, last } = monthBounds(ym), end = last > today ? today : last;
     const D = await workData(first, end);
@@ -1970,9 +2098,11 @@ async function workReports(el) {
   if (mode === 'team') {
     const ym = S.wrTeamMonth || today.slice(0, 7);
     monthNav(ym, 'wrTeamMonth');
+    ctl.insertAdjacentHTML('beforeend', `<div class="field"><label>&nbsp;</label><button class="btn ro-ok" id="wr-allm" title="One Excel file: a summary plus a sheet for every team member">${icon('download')}Each member's report</button></div>`);
+    $('#wr-allm').onclick = async e => { const b = e.currentTarget, h = b.innerHTML; b.disabled = true; b.textContent = 'Preparing…'; try { await exportAllMembersMonth(ym, teamList()); toast('Monthly reports downloaded'); } catch (err) { toast(err.message, 'bad'); } b.disabled = false; b.innerHTML = h; };
     const { first, last } = monthBounds(ym), end = last > today ? today : last;
     const D = await workData(first, end), dates = datesBetween(first, end);
-    const rows = people.map(p => {
+    const rows = reportPeople(D, people).map(p => {
       const days = dates.map(d => personDay(p, d, D));
       const present = days.filter(d => ['P', 'LT', 'M'].includes(d.code)).length, working = days.filter(d => d.code && !['H', 'WO'].includes(d.code)).length;
       const proj = {}; days.forEach(d => Object.entries(d.byProj).forEach(([k, m]) => proj[k] = (proj[k] || 0) + m));
@@ -2016,6 +2146,7 @@ VIEWS.reports = async el => {
     allRows(() => sb.from('attendance').select('*').gte('work_date', first).lte('work_date', last)),
     allRows(() => sb.from('leave_requests').select('*').eq('status', 'approved').lte('start_date', last).gte('end_date', first))
   ]);
+  if (canSeeAll()) { const had = new Set(att.map(a => a.employee_id)); people.push(...(S.allProfiles || S.profiles).filter(p => !p.is_active && !p.is_observer && had.has(p.id) && !people.some(x => x.id === p.id)).map(p => ({ ...p, full_name: `${p.full_name || p.email} (inactive)` }))); }
   const dates = datesBetween(first, last);
   const reg = registerFor(people, dates, att, leaves);
   const shiftMonth = (ym, n) => { const [y, m] = ym.split('-').map(Number), d = new Date(y, m - 1 + n, 1); return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}`; };
@@ -2359,7 +2490,7 @@ async function openProject(pr, prefill = {}) {
     title: isNew ? 'New project' : 'Edit project',
     body: `<div class="form-grid">
       <div class="field full"><label for="pr-client">Client <span class="task-sub" style="font-weight:400">· every project belongs to a client, or is internal</span></label><div style="display:flex;gap:8px;align-items:stretch"><div style="flex:1;min-width:0"><select id="pr-client" data-search><option value="">Internal (no client)</option>${clients.map(c => `<option value="${c.id}" ${c.id === p.client_id || (!p.client_id && p.client && c.name.toLowerCase() === String(p.client).toLowerCase()) ? 'selected' : ''}>${esc(c.name)}${c.status === 'past' ? ' (past)' : ''}</option>`).join('')}</select></div><button class="btn sm" type="button" id="pr-newclient" title="Add a new client">${icon('plus')}New</button></div></div>
-      <div class="field full"><label for="pr-name">Project name <span class="must">*</span></label><input id="pr-name" type="text" value="${esc(p.name || '')}" placeholder="e.g. Navdrushti website redesign"></div>
+      <div class="field full"><label for="pr-name">Project name <span class="must">*</span></label><input id="pr-name" type="text" value="${esc(p.name || '')}" placeholder="e.g. YFS website redesign, YFS monthly technical support"><span class="hint" id="pr-name-hint">Name the piece of work, not the client. One client can have many projects.</span></div>
       <div class="field"><label for="pr-owner">Project manager</label><select id="pr-owner"><option value="">None</option>${pms.map(m => `<option value="${m.id}" ${m.id === p.owner_id ? 'selected' : ''}>${esc(m.full_name || m.email)}</option>`).join('')}</select></div>
       <div class="field"><label for="pr-start">Start date</label><input id="pr-start" type="date" value="${esc(p.start_date || istDate())}"></div>
       <div class="field"><label for="pr-golive">Go-live date ${isNew || !p.live_on ? '<span class="must">*</span>' : ''}</label><input id="pr-golive" type="date" value="${esc(p.go_live_date || '')}"><span class="hint">Admins and the PM are alerted 2 days before, on the day, and every day after if it is missed.</span></div>
@@ -2375,6 +2506,10 @@ async function openProject(pr, prefill = {}) {
     footer: `${!isNew && isAdmin() ? '<button class="btn danger" id="pr-del" style="margin-right:auto">Delete project</button>' : ''}<button class="btn" data-close>Cancel</button><button class="btn primary" id="pr-save">${isNew ? 'Create project' : 'Save project'}</button>`,
     onMount: (root, close) => {
       $('[data-close]', root).onclick = close;
+      const nameHint = () => { const cn = (S.clients || []).find(c => c.id === $('#pr-client', root).value)?.name || '', n = $('#pr-name', root).value.trim(), h = $('#pr-name-hint', root);
+        const clash = cn && n && n.toLowerCase() === cn.toLowerCase();
+        h.innerHTML = clash ? `<b style="color:var(--warn)">This is the client's name.</b> Name the work instead, e.g. “${esc(cn)} website” or “${esc(cn)} technical support”, so ${esc(cn)} can have several projects.` : 'Name the piece of work, not the client. One client can have many projects.'; };
+      $('#pr-name', root).addEventListener('input', nameHint); $('#pr-client', root).addEventListener('change', nameHint); nameHint();
       $('#pr-newclient', root).onclick = () => {
         const draft = { name: $('#pr-name', root).value };
         openClient(null, { name: prefill.client || '', onSaved: c => openProject(pr, { ...prefill, ...draft, client_id: c.id, client: c.name }) });
@@ -2410,6 +2545,48 @@ async function openProject(pr, prefill = {}) {
   });
 }
 
+/* ---------- Move tasks into another project (split a client's work into proper projects) ---------- */
+async function openMoveTasks(pr, tasks) {
+  const all = await q(sb.from('projects').select('id,name,client,client_id,status').neq('status', 'completed').order('name')).catch(() => []);
+  const same = all.filter(p => p.id !== pr.id && (pr.client_id ? p.client_id === pr.client_id : !p.client_id)), other = all.filter(p => p.id !== pr.id && !same.includes(p));
+  const opts = list => list.map(p => `<option value="${p.id}">${esc(p.name)}${p.client ? ` · ${esc(p.client)}` : ''}</option>`).join('');
+  const open = tasks.filter(t => t.status !== 'done'), done = tasks.filter(t => t.status === 'done');
+  const row = t => `<label class="eod-task"><input type="checkbox" data-mv="${t.id}"><div style="flex:1;min-width:0"><div class="task-title">${esc(t.title)}</div><div class="task-sub">${esc(nameOf(t.assigned_to))} · ${TSTATUS[t.status]}${t.due_date ? ` · due ${fmtShort(t.due_date)}` : ''}</div></div></label>`;
+  openModal({ title: `Move tasks out of ${pr.name}`, wide: true,
+    body: `<p style="margin-top:0">Use this to split one big project into proper projects under the same client, e.g. <b>${esc(pr.client || 'YFS')} website</b>, <b>${esc(pr.client || 'YFS')} technical support</b>. Time already logged on a task moves with it.</p>
+      <div class="form-grid" style="margin-bottom:12px">
+        <div class="field"><label for="mv-to">Move to</label><select id="mv-to"><option value="">Choose a project…</option>${same.length ? `<optgroup label="${esc(pr.client || 'Same client')}">${opts(same)}</optgroup>` : ''}${other.length ? `<optgroup label="Other clients">${opts(other)}</optgroup>` : ''}<option value="__new">+ New project for ${esc(pr.client || 'this client')}…</option></select></div>
+        <div class="field"><label for="mv-q">Find tasks</label><input id="mv-q" type="search" placeholder="Type part of a task name"></div></div>
+      <div style="display:flex;gap:12px;margin-bottom:8px"><button class="btn link" type="button" id="mv-all">Select all shown</button><button class="btn link" type="button" id="mv-none">Clear</button><span class="task-sub" id="mv-n" style="margin-left:auto">0 selected</span></div>
+      <div style="max-height:380px;overflow:auto;border:1px solid var(--line);border-radius:10px;padding:4px 12px">
+        ${open.length ? `<div class="section-h"><b>Open (${open.length})</b></div>${open.map(row).join('')}` : ''}
+        ${done.length ? `<div class="section-h"><b>Done (${done.length})</b></div>${done.map(row).join('')}` : ''}
+        ${tasks.length ? '' : '<div class="empty">This project has no tasks.</div>'}</div>`,
+    footer: '<button class="btn" data-close>Cancel</button><button class="btn primary" id="mv-go" disabled>Move tasks</button>',
+    onMount: (root, close) => {
+      $('[data-close]', root).onclick = close;
+      const boxes = () => $$('[data-mv]', root), count = () => { const n = boxes().filter(c => c.checked).length; $('#mv-n', root).textContent = `${n} selected`; $('#mv-go', root).disabled = !n || !$('#mv-to', root).value; $('#mv-go', root).textContent = n ? `Move ${n} task${n === 1 ? '' : 's'}` : 'Move tasks'; };
+      boxes().forEach(c => c.onchange = count);
+      $('#mv-to', root).onchange = async e => {
+        if (e.target.value !== '__new') return count();
+        e.target.value = '';
+        close(); openProject(null, { client_id: pr.client_id, client: pr.client, drive_url: '' });
+        toast('Create the new project, then come back to this project and press Move tasks.');
+      };
+      $('#mv-q', root).oninput = e => { const v = e.target.value.toLowerCase().trim(); boxes().forEach(c => c.closest('label').style.display = !v || c.closest('label').textContent.toLowerCase().includes(v) ? '' : 'none'); };
+      $('#mv-all', root).onclick = () => { boxes().forEach(c => { if (c.closest('label').style.display !== 'none') c.checked = true; }); count(); };
+      $('#mv-none', root).onclick = () => { boxes().forEach(c => c.checked = false); count(); };
+      $('#mv-go', root).onclick = async () => {
+        const ids = boxes().filter(c => c.checked).map(c => c.dataset.mv), to = all.find(p => p.id === $('#mv-to', root).value);
+        if (!ids.length || !to) return;
+        const b = $('#mv-go', root); b.disabled = true; b.textContent = 'Moving…';
+        try {
+          for (let i = 0; i < ids.length; i += 100) await q(sb.from('tasks').update({ project_id: to.id, project: to.name }).in('id', ids.slice(i, i + 100)));
+          close(); toast(`${ids.length} task${ids.length === 1 ? '' : 's'} moved to ${to.name}`); route();
+        } catch (e) { toast(e.message, 'bad'); b.disabled = false; b.textContent = 'Move tasks'; }
+      };
+    } });
+}
 function markLive(pr) {
   openModal({ title: `Mark ${pr.name} as live`,
     body: `<p style="margin-top:0">${pr.go_live_date ? `Planned go-live was <b>${fmtDate(pr.go_live_date)}</b>.` : ''} Admins and the project manager get a notification.</p>
@@ -2543,7 +2720,7 @@ VIEWS.project = async (el, id) => {
         <div class="muted">${pr.client_id && canSeeAll() ? `<a class="plink" href="#/clients/${pr.client_id}"><b>${esc(pr.client || 'Client')}</b></a>` : esc(pr.client || 'Internal')}${pr.owner_id ? ` · PM ${esc(nameOf(pr.owner_id))}` : ''}${pr.start_date || pr.due_date ? ` · ${pr.start_date ? fmtShort(pr.start_date) : '…'} → ${pr.due_date ? fmtDate(pr.due_date) : '…'}` : ''}${pr.go_live_date || pr.live_on ? ` · Go-live ${pr.live_on ? fmtShort(pr.live_on) : fmtShort(pr.go_live_date)} <span class="pill ${goLiveInfo(pr, today).cls}">${esc(goLiveInfo(pr, today).txt)}</span>` : ''}</div>
         ${pr.description ? `<p style="margin:10px 0 0;color:var(--ink-2);white-space:pre-line">${esc(pr.description)}</p>` : ''}
       </div>
-      <div class="right"><span class="pill ${pc}">${pl}</span>${pr.drive_url ? `<a class="btn" href="${esc(pr.drive_url)}" target="_blank" rel="noopener">📁 Drive folder</a>` : ''}${isMgr() && !pr.live_on && pr.status !== 'completed' ? `<button class="btn ok" id="pv-live">🚀 Mark as live</button>` : ''}${canSeeAll() ? `<button class="btn ro-ok" id="pv-report">${icon('download')}Report</button>` : ''}${isMgr() ? '<button class="btn" id="pv-edit">Edit project</button>' : ''}${isAdmin() ? `<button class="btn danger" id="pv-del" title="Delete project">${icon('trash')}</button>` : ''}<button class="btn primary" id="pv-add">${icon('plus')}Add task</button></div>
+      <div class="right"><span class="pill ${pc}">${pl}</span>${pr.drive_url ? `<a class="btn" href="${esc(pr.drive_url)}" target="_blank" rel="noopener">📁 Drive folder</a>` : ''}${isMgr() && !pr.live_on && pr.status !== 'completed' ? `<button class="btn ok" id="pv-live">🚀 Mark as live</button>` : ''}${canSeeAll() ? `<button class="btn ro-ok" id="pv-report">${icon('download')}Report</button>` : ''}${isMgr() ? '<button class="btn" id="pv-move" title="Move tasks into another project">Move tasks</button><button class="btn" id="pv-edit">Edit project</button>' : ''}${isAdmin() ? `<button class="btn danger" id="pv-del" title="Delete project">${icon('trash')}</button>` : ''}<button class="btn primary" id="pv-add">${icon('plus')}Add task</button></div>
     </div>
     <div class="tabs" role="tablist">${[['overview', 'Overview'], ['board', 'Board'], ['list', 'List'], ['timeline', 'Timeline'], ['log', 'Work log']].map(([v, l]) => `<button data-pv="${v}" class="${view === v ? 'on' : ''}">${l}</button>`).join('')}</div>
     ${view !== 'overview' ? `<div class="toolbar"><div class="field" style="min-width:200px"><label for="pv-who">Assignee</label><select id="pv-who"><option value="">Everyone</option>${st.people.map(p => `<option value="${p.id}" ${who === p.id ? 'selected' : ''}>${esc(p.full_name || p.email)}</option>`).join('')}</select></div></div>` : ''}
@@ -2566,6 +2743,7 @@ VIEWS.project = async (el, id) => {
   $('#pv-del') && ($('#pv-del').onclick = () => deleteProject(pr, () => { location.hash = '#/projects'; }));
   $('#pv-over') && ($('#pv-over').onclick = () => taskListModal('Overdue tasks', tasks.filter(t => t.status !== 'done' && t.due_date && t.due_date < today)));
   $('#pv-add').onclick = () => openTask(null, { projectId: id });
+  $('#pv-move') && ($('#pv-move').onclick = () => openMoveTasks(pr, tasks));
   $$('[data-add]', el).forEach(b => b.onclick = () => openTask(null, { projectId: id, status: b.dataset.add }));
   $$('[data-pv]', el).forEach(b => b.onclick = () => { S.projView = b.dataset.pv; route(); });
   $('#pv-who') && ($('#pv-who').onchange = e => { S.projWho = e.target.value; route(); });
@@ -2632,6 +2810,50 @@ async function loadEodInfo(reports) {
   }
   return out;
 }
+/* ---------- EOD by email, sent by hand from the person's own Gmail (until the sharvii.com sending domain is set up) ---------- */
+function eodRecipients() {
+  const list = (S.settings.eod_recipients || '').split(/[,;\s]+/).filter(x => /@/.test(x));
+  const mgr = S.me.manager_id ? profileOf(S.me.manager_id).email : '';
+  if (mgr && !list.some(x => x.toLowerCase() === mgr.toLowerCase())) list.push(mgr);
+  return list.filter(x => x.toLowerCase() !== (S.me.email || '').toLowerCase());
+}
+function eodEmailText(r) {
+  const tasks = Array.isArray(r.tasks) ? r.tasks : [];
+  const line = t => `• ${t.title}${t.project ? ` [${t.project}]` : ''}${t.status_label || TSTATUS[t.status] ? ` – ${t.status_label || TSTATUS[t.status]}` : ''}${t.minutes ? ` (${hm(t.minutes)})` : ''}`;
+  const total = tasks.reduce((s, t) => s + (t.minutes || 0), 0);
+  return [`EOD report – ${S.me.full_name || S.me.email} – ${fmtDate(r.report_date)}`, '',
+    `WORK DONE (${tasks.length}${total ? `, ${hm(total)} logged` : ''})`, ...(tasks.length ? tasks.map(line) : ['• (no tasks listed)']), '',
+    'SUMMARY', richPlain(r.summary || '') || '—', '',
+    'BLOCKERS / HELP NEEDED', richPlain(r.blockers || '') || 'None', '',
+    'PLAN FOR TOMORROW', richPlain(r.tomorrow || '') || '—', '',
+    `Sent from ${CONFIG.APP_NAME}: ${location.origin}${location.pathname}#/eod`].join('\n');
+}
+function eodMailCard(r) {
+  const to = eodRecipients(), sent = !!r.emailed_at;
+  return `<div class="card eod-mail ${sent ? 'sent' : ''}" style="margin-bottom:20px"><div class="card-b" style="display:flex;gap:16px;align-items:center;flex-wrap:wrap">
+    <div style="font-size:28px">${sent ? '✅' : '✉️'}</div>
+    <div style="flex:1;min-width:220px"><b>${sent ? `Emailed at ${fmtTime(r.emailed_at)}` : 'Last step: email your report'}</b>
+      <div class="task-sub">${sent ? 'You can send it again if you changed something.' : `Opens an email from your own Gmail, already written${to.length ? `, to ${esc(to.join(', '))}` : ''}. Just press Send.`}</div></div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap">
+      <button class="btn ${sent ? '' : 'primary'}" data-eodmail="gmail">${icon('mail')}Open in Gmail</button>
+      <button class="btn" data-eodmail="copy">Copy text</button>
+      <button class="btn" data-eodmail="wa">WhatsApp</button>
+      <button class="btn link" data-eodmail="other">Other email app</button>
+    </div></div></div>`;
+}
+function bindEodMail(root, r) {
+  $$('[data-eodmail]', root).forEach(b => b.onclick = async () => {
+    const how = b.dataset.eodmail, to = eodRecipients().join(','), subject = `EOD – ${S.me.full_name || S.me.email} – ${fmtDate(r.report_date)}`, text = eodEmailText(r);
+    if (how === 'gmail') window.open(`https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(to)}&su=${encodeURIComponent(subject)}&body=${encodeURIComponent(text)}`, '_blank', 'noopener');
+    if (how === 'other') location.href = `mailto:${to}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(text)}`;
+    if (how === 'wa') window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, '_blank', 'noopener');
+    if (how === 'copy') { try { await navigator.clipboard.writeText(`${subject}\n\n${text}`); toast('Report copied. Paste it into your email.'); } catch { toast('Could not copy. Use Open in Gmail instead.', 'bad'); } }
+    if (how !== 'copy') {   // remember that it went out, so managers see it on Team reports
+      try { await q(sb.from('eod_reports').update({ emailed_at: new Date().toISOString(), email_error: null }).eq('id', r.id)); r.emailed_at = new Date().toISOString(); } catch { }
+      if (how === 'gmail' || how === 'other') setTimeout(() => { if (location.hash.startsWith('#/eod')) route(); }, 1500);
+    }
+  });
+}
 function eodView(r, info = {}) {
   const tasks = Array.isArray(r.tasks) ? r.tasks : [];
   const total = tasks.reduce((s, t) => s + (t.minutes || 0), 0);
@@ -2660,10 +2882,12 @@ function eodView(r, info = {}) {
 }
 async function openEod(r, title) {
   const info = await loadEodInfo([r]);
-  openModal({ title, wide: true, body: eodView(r, info),
+  const mine = r.employee_id === S.me.id && !isObs();
+  openModal({ title, wide: true, body: (mine ? eodMailCard(r) : '') + eodView(r, info),
     footer: isAdmin() ? `<button class="btn danger" id="eod-del" style="margin-right:auto">Delete report</button><button class="btn" data-close>Close</button>` : '',
     onMount: (root, close) => {
       $('[data-close]', root) && ($('[data-close]', root).onclick = close);
+      if (mine) bindEodMail(root, r);
       $('#eod-del', root) && ($('#eod-del', root).onclick = async () => { if (!confirm('Delete this EOD report? It can be restored from the Recycle bin.')) return; try { await q(sb.from('eod_reports').delete().eq('id', r.id)); close(); toast('EOD report deleted'); route(); } catch (e) { toast(e.message, 'bad'); } });
     } });
 }
@@ -2680,9 +2904,9 @@ VIEWS.eod = async el => {
   if (tab === 'mine') {
     const rows = await q(sb.from('eod_reports').select('*').eq('employee_id', S.me.id).order('report_date', { ascending: false }).limit(60));
     body.innerHTML = `<div class="card"><div class="table-wrap"><table><thead><tr><th>Date</th><th>Tasks</th><th>Summary</th><th>Email</th></tr></thead><tbody>
-      ${rows.map(r => `<tr data-r="${r.id}" style="cursor:pointer"><td class="num"><b>${fmtShort(r.report_date)}</b> <span class="muted">${dayName(r.report_date)}</span></td><td class="num">${(r.tasks || []).length}</td><td style="white-space:normal">${esc((r.summary || '').slice(0, 120))}${(r.summary || '').length > 120 ? '…' : ''}</td><td>${r.emailed_at ? '<span class="pill ok">Sent</span>' : '<span class="pill muted">Saved</span>'}</td></tr>`).join('') || '<tr><td colspan="4" class="empty">No reports yet.</td></tr>'}
+      ${rows.map(r => `<tr data-r="${r.id}" style="cursor:pointer"><td class="num"><b>${fmtShort(r.report_date)}</b> <span class="muted">${dayName(r.report_date)}</span></td><td class="num">${(r.tasks || []).length}</td><td style="white-space:normal">${esc((r.summary || '').slice(0, 120))}${(r.summary || '').length > 120 ? '…' : ''}</td><td>${r.emailed_at ? `<span class="pill ok">Emailed ${fmtTime(r.emailed_at)}</span>` : '<span class="pill warn">Not emailed</span>'}</td></tr>`).join('') || '<tr><td colspan="4" class="empty">No reports yet.</td></tr>'}
       </tbody></table></div></div>`;
-    $$('[data-r]', body).forEach(tr => tr.onclick = () => { const r = rows.find(x => x.id === tr.dataset.r); openEod(r, `EOD report · ${fmtDate(r.report_date)}`); });
+    $$('[data-r]', body).forEach(tr => tr.onclick = () => { const r = rows.find(x => x.id === tr.dataset.r); openEod(r, `EOD report · ${fmtDate(r.report_date)}`); });   // the report popup offers the email buttons for your own reports
     return;
   }
 
@@ -2695,7 +2919,7 @@ VIEWS.eod = async el => {
         <div class="field"><label>&nbsp;</label><div class="task-sub" style="padding:10px 0">${rows.length} of ${people.length} submitted${off ? ` · ${esc(off)}` : ''}</div></div></div>
       <div class="card"><div class="table-wrap"><table><thead><tr><th>Person</th><th>Status</th><th>Tasks</th><th>Blockers</th><th>Email</th></tr></thead><tbody>
       ${people.map(p => { const r = rows.find(x => x.employee_id === p.id);
-        return `<tr ${r ? `data-r="${r.id}" style="cursor:pointer"` : ''}><td>${personLink(p, p.designation || '')}</td><td>${r ? `<span class="pill ok">Submitted ${fmtTime(r.submitted_at)}</span>` : '<span class="pill warn">Not submitted</span>'}</td><td class="num">${r ? (r.tasks || []).length : '—'}</td><td style="white-space:normal;max-width:320px">${r?.blockers ? `<span style="color:var(--bad)">${esc(r.blockers.slice(0, 90))}</span>` : '<span class="muted">—</span>'}</td><td>${r ? (r.emailed_at ? '<span class="pill ok">Sent</span>' : '<span class="pill muted">Saved</span>') : ''}</td></tr>`; }).join('')}
+        return `<tr ${r ? `data-r="${r.id}" style="cursor:pointer"` : ''}><td>${personLink(p, p.designation || '')}</td><td>${r ? `<span class="pill ok">Submitted ${fmtTime(r.submitted_at)}</span>` : '<span class="pill warn">Not submitted</span>'}</td><td class="num">${r ? (r.tasks || []).length : '—'}</td><td style="white-space:normal;max-width:320px">${r?.blockers ? `<span style="color:var(--bad)">${esc(r.blockers.slice(0, 90))}</span>` : '<span class="muted">—</span>'}</td><td>${r ? (r.emailed_at ? `<span class="pill ok">Emailed ${fmtTime(r.emailed_at)}</span>` : '<span class="pill warn">Not emailed</span>') : ''}</td></tr>`; }).join('')}
       </tbody></table></div></div>`;
     $('#eod-date').onchange = e => { S.eodDate = e.target.value; route(); };
     $$('[data-r]', body).forEach(tr => tr.onclick = e => { if (e.target.closest('a')) return; const r = rows.find(x => x.id === tr.dataset.r); openEod(r, `EOD · ${nameOf(r.employee_id)} · ${fmtDate(r.report_date)}`); });
@@ -2705,8 +2929,9 @@ VIEWS.eod = async el => {
   // Today
   const existing = await q(sb.from('eod_reports').select('*').eq('employee_id', S.me.id).eq('report_date', today).maybeSingle());
   if (existing && !S.eodEdit) {
-    body.innerHTML = `<div class="card"><div class="card-h"><h2>Today's report is submitted</h2><div class="right"><button class="btn" id="eod-edit">Edit and resend</button></div></div><div class="card-b">${eodView(existing, await loadEodInfo([existing]))}</div></div>`;
+    body.innerHTML = `${eodEmailOn() && existing.emailed_at ? '' : eodMailCard(existing)}<div class="card"><div class="card-h"><h2>Today's report is submitted</h2><div class="right"><button class="btn" id="eod-edit">Edit and resend</button></div></div><div class="card-b">${eodView(existing, await loadEodInfo([existing]))}</div></div>`;
     $('#eod-edit').onclick = () => { S.eodEdit = true; route(); };
+    bindEodMail(body, existing);
     return;
   }
   const { att, items } = await eodTodayData();
@@ -2745,7 +2970,7 @@ VIEWS.eod = async el => {
       let why = ''; if (eodEmailOn()) { try { const { data, error } = await sb.functions.invoke('send-eod', { body: { report_id: saved.id } }); sent = !error && data?.ok; if (!sent) why = await fnError(error, data, 'send-eod'); } catch (e) { why = e.message; } }
       if (!sent && isAdmin() && why) console.warn('EOD email:', why);
       S.eodEdit = false;
-      toast(sent ? 'EOD report submitted and emailed' : eodEmailOn() ? 'EOD report saved. The email could not be sent; managers can still read it in the app.' : 'EOD report submitted. Your managers can see it in the app.', sent || !eodEmailOn() ? 'ok' : 'bad');
+      toast(sent ? 'EOD report submitted and emailed' : eodEmailOn() ? 'EOD report saved. The email could not be sent; managers can still read it in the app.' : 'EOD report saved. Now press Open in Gmail to email it.', sent || !eodEmailOn() ? 'ok' : 'bad');
       route();
     } catch (err) { toast(err.message, 'bad'); b.disabled = false; b.textContent = eodEmailOn() ? 'Submit and email report' : 'Submit report'; }
   };
@@ -3821,6 +4046,299 @@ function printPayslips(list) {
   w.document.close();
 }
 
+/* ======================================================================
+   INVOICES (admins only: the database refuses everyone else)
+   ====================================================================== */
+const ISTATUS = { draft: ['muted', 'Draft'], sent: ['info', 'Sent'], paid: ['ok', 'Paid'], cancelled: ['bad', 'Cancelled'] };
+const r2 = n => Math.round((Number(n) || 0) * 100) / 100;
+const invMissing = e => /invoice|client_billing|schema cache|does not exist/i.test(e?.message || '');
+const invSetupNote = '<div class="card empty"><b>Invoices are not switched on yet.</b><br>Run <b>update_v25.sql</b> in Supabase (SQL Editor → New query → Run), then refresh this page.</div>';
+const ymLabel = ym => dObj(ym + '-01').toLocaleDateString('en-IN', { month: 'short', year: 'numeric' });
+const stateOf = gstin => (gstin || '').slice(0, 2);
+function invTotals(items, rate, intra) {
+  let sub = 0, cg = 0, sg = 0, ig = 0;
+  items.forEach(it => { const a = r2(it.amount); sub += a; if (intra) { cg += r2(a * rate / 200); sg += r2(a * rate / 200); } else ig += r2(a * rate / 100); });
+  return { subtotal: r2(sub), cgst: r2(cg), sgst: r2(sg), igst: r2(ig), total: r2(sub + cg + sg + ig) };
+}
+async function loadInvoiceBasics() {
+  const [st, bills, clients] = await Promise.all([
+    q(sb.from('invoice_settings').select('*').eq('id', 1).maybeSingle()),
+    q(sb.from('client_billing').select('*')),
+    loadClients()
+  ]);
+  return { st: st || {}, bills, clients };
+}
+
+VIEWS.invoices = async el => {
+  if (!isAdmin()) { el.innerHTML = '<div class="card empty">Invoices are only available to admins.</div>'; return; }
+  let B; try { B = await loadInvoiceBasics(); } catch (e) { if (invMissing(e)) { el.innerHTML = invSetupNote; return; } throw e; }
+  const tab = S.invTab || 'list';
+  el.innerHTML = `<div class="tabs">${[['list', 'Invoices'], ['billing', 'Client billing details'], ['settings', 'Invoice settings']].map(([v, l]) => `<button data-it="${v}" class="${tab === v ? 'on' : ''}">${l}</button>`).join('')}</div><div id="inv-body"><div class="loading">Loading…</div></div>`;
+  $$('[data-it]', el).forEach(b => b.onclick = () => { S.invTab = b.dataset.it; route(); });
+  const body = $('#inv-body');
+  if (tab === 'billing') return invBillingTab(body, B);
+  if (tab === 'settings') return invSettingsTab(body, B);
+
+  const rows = await allRows(() => sb.from('invoices').select('*').order('created_at', { ascending: false }));
+  const f = S.invFilter || 'all', today = istDate(), year = today.slice(0, 4);
+  const shown = rows.filter(r => f === 'all' ? r.status !== 'cancelled' : r.status === f);
+  const cName = r => r.bill_to?.name || B.clients.find(c => c.id === r.client_id)?.name || '—';
+  const owing = rows.filter(r => r.status === 'sent'), paidYr = rows.filter(r => r.status === 'paid' && String(r.paid_on || r.invoice_date).startsWith(year));
+  body.innerHTML = `<div class="toolbar">
+      <div class="field"><label>Show</label><div class="seg">${[['all', 'All'], ['draft', 'Drafts'], ['sent', 'Awaiting payment'], ['paid', 'Paid'], ['cancelled', 'Cancelled']].map(([v, l]) => `<button data-if="${v}" class="${f === v ? 'on' : ''}">${l} (${v === 'all' ? rows.filter(r => r.status !== 'cancelled').length : rows.filter(r => r.status === v).length})</button>`).join('')}</div></div>
+      <div class="grow"></div><button class="btn primary" id="inv-new">${icon('plus')}New invoice</button></div>
+    <div class="stats">
+      <div class="stat"><span>Awaiting payment</span><b class="${owing.length ? 'overdue' : ''}">${inr0(owing.reduce((s, r) => s + Number(r.total), 0))}</b><small>${owing.length} invoice${owing.length === 1 ? '' : 's'}</small></div>
+      <div class="stat"><span>Paid in ${year}</span><b>${inr0(paidYr.reduce((s, r) => s + Number(r.paid_amount ?? r.total), 0))}</b><small>${paidYr.length} invoice${paidYr.length === 1 ? '' : 's'}</small></div>
+      <div class="stat"><span>Drafts</span><b>${rows.filter(r => r.status === 'draft').length}</b></div>
+      <div class="stat"><span>Next number</span><b style="font-size:20px">${esc((B.st.prefix || 'INV-') + String(B.st.next_number || 1).padStart(6, '0'))}</b></div>
+    </div>
+    <div class="card"><div class="table-wrap"><table><thead><tr><th>Number</th><th>Date</th><th>Client</th><th>Period</th><th class="num">Hours</th><th class="num">Total</th><th>Status</th><th></th></tr></thead><tbody>
+      ${shown.map(r => { const [sc, sl] = ISTATUS[r.status] || ISTATUS.draft, hrs = (r.items || []).reduce((s, it) => s + (it.unit === 'hrs' ? Number(it.qty) || 0 : 0), 0), late = r.status === 'sent' && r.due_date && r.due_date < today;
+        return `<tr data-inv="${r.id}" style="cursor:pointer"><td><b>${esc(r.number || 'Draft')}</b></td><td class="num">${fmtShort(r.invoice_date)}</td><td>${esc(cName(r))}</td><td class="task-sub">${r.period_from ? `${ymLabel(r.period_from.slice(0, 7))}${r.period_to && r.period_to.slice(0, 7) !== r.period_from.slice(0, 7) ? ` – ${ymLabel(r.period_to.slice(0, 7))}` : ''}` : '—'}</td>
+          <td class="num">${hrs ? num(r2(hrs)) : '—'}</td><td class="num"><b>${inr(r.total)}</b></td><td><span class="pill ${late ? 'bad' : sc}">${late ? 'Overdue' : sl}</span>${r.status === 'paid' && r.paid_on ? `<div class="task-sub">${fmtShort(r.paid_on)}</div>` : ''}</td>
+          <td style="text-align:right"><button class="btn sm" data-ipdf="${r.id}">${icon('download')}PDF</button></td></tr>`; }).join('') || `<tr><td colspan="8" class="empty">${rows.length ? 'Nothing here.' : 'No invoices yet. Press New invoice: hours are filled in from the time logged on the client’s projects.'}</td></tr>`}
+    </tbody></table></div></div>
+    <p class="muted" style="font-size:13px;margin-top:10px">Only admins can see this page. Drafts take no invoice number; the number is given when you finalise.</p>`;
+  $$('[data-if]', body).forEach(b => b.onclick = () => { S.invFilter = b.dataset.if; route(); });
+  $('#inv-new').onclick = () => openInvoice(null, B);
+  $$('[data-inv]', body).forEach(tr => tr.onclick = e => { if (e.target.closest('button')) return; openInvoice(rows.find(r => r.id === tr.dataset.inv), B); });
+  $$('[data-ipdf]', body).forEach(b => b.onclick = e => { e.stopPropagation(); printInvoice(rows.find(r => r.id === b.dataset.ipdf), B.st); });
+};
+
+function invBillingTab(body, B) {
+  const active = B.clients.filter(c => c.status !== 'past' || B.bills.some(b => b.client_id === c.id));
+  body.innerHTML = `<div class="card"><div class="card-h"><h2>Client billing details</h2><span class="sub">Used on invoices. Only admins can see these.</span></div><div class="table-wrap"><table><thead><tr><th>Client</th><th>Bill to</th><th>GSTIN</th><th class="num">Rate / hour</th><th class="num">Standard rate</th><th></th></tr></thead><tbody>
+    ${active.map(c => { const b = B.bills.find(x => x.client_id === c.id) || {};
+      return `<tr><td><b>${esc(c.name)}</b></td><td>${esc(b.billing_name || '')}${b.address ? `<div class="task-sub">${esc(b.address.split('\n')[0])}…</div>` : b.billing_name ? '' : '<span class="pill warn">Not set</span>'}</td><td class="num">${esc(b.gstin || '—')}</td><td class="num">${b.hourly_rate != null ? inr0(b.hourly_rate) : '—'}</td><td class="num">${b.list_rate != null ? inr0(b.list_rate) : '—'}</td><td style="text-align:right"><button class="btn sm" data-bill="${c.id}">Edit</button></td></tr>`; }).join('') || '<tr><td colspan="6" class="empty">Add clients first (Clients page).</td></tr>'}
+  </tbody></table></div></div>`;
+  $$('[data-bill]', body).forEach(b => b.onclick = () => editBilling(B.clients.find(c => c.id === b.dataset.bill), B, () => route()));
+}
+function editBilling(c, B, after) {
+  const b = B.bills.find(x => x.client_id === c.id) || {};
+  openModal({ title: `Billing details: ${c.name}`,
+    body: `<div class="form-grid">
+      <div class="field full"><label for="cb-name">Bill to (legal name)</label><input type="text" id="cb-name" value="${esc(b.billing_name || c.name)}"></div>
+      <div class="field full"><label for="cb-addr">Billing address</label><textarea id="cb-addr" rows="4">${esc(b.address || c.address || '')}</textarea></div>
+      <div class="field"><label for="cb-gst">GSTIN</label><input type="text" id="cb-gst" value="${esc(b.gstin || '')}" placeholder="29AAAAA0000A1Z5" style="text-transform:uppercase"><span class="hint">Leave empty if the client has no GST number.</span></div>
+      <div class="field"><label for="cb-state">State (place of supply)</label><input type="text" id="cb-state" value="${esc(b.state_name || 'Karnataka')}"></div>
+      <div class="field"><label for="cb-rate">Rate per hour (₹)</label><input id="cb-rate" type="number" min="0" step="50" value="${b.hourly_rate ?? B.st.default_rate ?? ''}"></div>
+      <div class="field"><label for="cb-list">Standard rate (₹) <span class="task-sub" style="font-weight:400">optional</span></label><input id="cb-list" type="number" min="0" step="50" value="${b.list_rate ?? ''}"><span class="hint">If higher than the rate, invoices show “Discounted from ₹…/hr”.</span></div>
+      <div class="field full"><label for="cb-item">Line item name</label><input type="text" id="cb-item" value="${esc(b.item_name || B.st.default_item || 'Digital Technical Support')}"></div></div>`,
+    footer: '<button class="btn" data-close>Cancel</button><button class="btn primary" id="cb-save">Save</button>',
+    onMount: (root, close) => {
+      $('[data-close]', root).onclick = close;
+      $('#cb-save', root).onclick = async () => {
+        const v = id => $(id, root).value.trim() || null, gst = (v('#cb-gst') || '').toUpperCase() || null;
+        if (gst && !/^[0-9]{2}[A-Z0-9]{13}$/.test(gst)) return toast('A GSTIN has 15 characters and starts with 2 digits', 'bad');
+        const row = { client_id: c.id, billing_name: v('#cb-name'), address: $('#cb-addr', root).value.trim() || null, gstin: gst, state_code: gst ? stateOf(gst) : (b.state_code || B.st.state_code || '29'), state_name: v('#cb-state'),
+          hourly_rate: v('#cb-rate') != null ? Number(v('#cb-rate')) : null, list_rate: v('#cb-list') != null ? Number(v('#cb-list')) : null, item_name: v('#cb-item'), updated_at: new Date().toISOString() };
+        try { await q(sb.from('client_billing').upsert(row)); const i = B.bills.findIndex(x => x.client_id === c.id); i >= 0 ? B.bills[i] = row : B.bills.push(row); close(); toast('Billing details saved'); after && after(row); } catch (e) { toast(e.message, 'bad'); }
+      };
+    } });
+}
+function invSettingsTab(body, B) {
+  const s = B.st, f = (k, l, extra = '') => `<div class="field ${extra}"><label for="is-${k}">${l}</label><input type="text" id="is-${k}" value="${esc(s[k] ?? '')}"></div>`;
+  body.innerHTML = `<div class="grid g-2"><div class="card"><div class="card-h"><h2>Your company</h2><span class="sub">Printed at the top of every invoice</span></div><div class="card-b"><div class="form-grid">
+      ${f('company_name', 'Company name', 'full')}<div class="field full"><label for="is-address">Address</label><textarea id="is-address" rows="3">${esc(s.address || '')}</textarea></div>
+      ${f('phone', 'Phone')}${f('email', 'Email')}${f('gstin', 'GSTIN')}${f('pan', 'PAN')}${f('sac_code', 'SAC code (optional)')}</div></div></div>
+    <div class="card"><div class="card-h"><h2>Bank details</h2><span class="sub">Printed under the total</span></div><div class="card-b"><div class="form-grid">
+      ${f('account_name', 'Beneficiary name', 'full')}${f('bank_name', 'Bank')}${f('branch', 'Branch')}${f('account_no', 'Account number')}${f('ifsc', 'IFSC / SWIFT')}${f('account_type', 'Account type')}</div></div></div>
+    <div class="card"><div class="card-h"><h2>Numbering and defaults</h2></div><div class="card-b"><div class="form-grid">
+      ${f('prefix', 'Number prefix')}<div class="field"><label for="is-next">Next number</label><input id="is-next" type="number" min="1" value="${s.next_number || 1}"><span class="hint">Next invoice: ${esc((s.prefix || 'INV-') + String(s.next_number || 1).padStart(6, '0'))}</span></div>
+      <div class="field"><label for="is-gst">GST rate (%)</label><input id="is-gst" type="number" min="0" max="40" step="0.5" value="${s.gst_rate ?? 18}"></div>
+      ${f('terms', 'Payment terms')}<div class="field"><label for="is-due">Due after (days)</label><input id="is-due" type="number" min="0" max="180" value="${s.due_days ?? 0}"></div>
+      <div class="field"><label for="is-rate">Default rate / hour (₹)</label><input id="is-rate" type="number" min="0" value="${s.default_rate ?? ''}"></div>
+      ${f('default_item', 'Default line item', 'full')}<div class="field full"><label for="is-foot">Note at the bottom (optional)</label><textarea id="is-foot" rows="2">${esc(s.footer_note || '')}</textarea></div></div>
+      <button class="btn primary" id="is-save" style="margin-top:12px">Save settings</button></div></div></div>`;
+  $('#is-save').onclick = async () => {
+    const v = k => { const x = $(`#is-${k}`)?.value; return x == null || x.trim() === '' ? null : x.trim(); };
+    const row = { company_name: v('company_name') || 'SHARVII Technologies', address: $('#is-address').value.trim() || null, phone: v('phone'), email: v('email'), gstin: (v('gstin') || '').toUpperCase() || null, pan: (v('pan') || '').toUpperCase() || null, sac_code: v('sac_code'),
+      account_name: v('account_name'), bank_name: v('bank_name'), branch: v('branch'), account_no: v('account_no'), ifsc: (v('ifsc') || '').toUpperCase() || null, account_type: v('account_type'),
+      prefix: v('prefix') || 'INV-', next_number: Math.max(1, parseInt(v('next')) || 1), gst_rate: Number(v('gst') ?? 18), terms: v('terms') || 'Due on Receipt', due_days: parseInt(v('due')) || 0, default_rate: Number(v('rate') || 0), default_item: v('default_item') || 'Digital Technical Support', footer_note: $('#is-foot').value.trim() || null,
+      state_code: v('gstin') ? stateOf(v('gstin')) : (s.state_code || '29'), updated_at: new Date().toISOString() };
+    try { await q(sb.from('invoice_settings').update(row).eq('id', 1)); toast('Invoice settings saved'); route(); } catch (e) { toast(e.message, 'bad'); }
+  };
+}
+
+/* ---------- Invoice editor ---------- */
+function openInvoice(inv, B) {
+  const st = B.st, isNew = !inv?.id, locked = !!inv && !!inv.status && inv.status !== 'draft';
+  const today = istDate(), ymNow = today.slice(0, 7);
+  const prevYm = (() => { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - 1); return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}`; })();
+  const months = Array.from({ length: 18 }, (_, i) => { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - i); return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}`; });
+  const I = inv ? JSON.parse(JSON.stringify(inv)) : { client_id: '', bill_to: {}, invoice_date: today, terms: st.terms || 'Due on Receipt', due_date: addDays(today, st.due_days || 0), items: [], gst_rate: Number(st.gst_rate ?? 18), intra_state: true, period_from: `${prevYm}-01`, period_to: monthBounds(prevYm).last, notes: '' };
+  const mOpt = (sel) => months.map(m => `<option value="${m}" ${m === sel ? 'selected' : ''}>${ymLabel(m)}</option>`).join('');
+  const lineRow = (it, i) => `<tr data-line="${i}">
+      <td><textarea data-k="description" rows="2" ${locked ? 'disabled' : ''}>${esc(it.description || '')}</textarea>${it.hint ? `<div class="task-sub" style="margin-top:2px">${esc(it.hint)}</div>` : ''}</td>
+      <td><input data-k="qty" type="number" step="0.25" min="0" value="${it.qty ?? ''}" style="width:80px" ${locked ? 'disabled' : ''}></td>
+      <td><input data-k="rate" type="number" step="50" min="0" value="${it.rate ?? ''}" style="width:96px" ${locked ? 'disabled' : ''}></td>
+      <td class="num"><b data-amt>${inr(it.amount || 0)}</b></td>
+      <td>${locked ? '' : `<button class="x-btn" data-rm="${i}" title="Remove line" aria-label="Remove line">${icon('trash')}</button>`}</td></tr>`;
+  const [sc, sl] = ISTATUS[I.status || 'draft'];
+  openModal({ title: isNew ? 'New invoice' : `Invoice ${inv.number || '(draft)'}`, wide: true,
+    body: `${locked ? `<div class="note" style="margin-bottom:14px"><span class="pill ${sc}">${sl}</span> This invoice is finalised, so its lines and amounts are locked. You can mark it paid or cancelled.</div>` : ''}
+      <div class="form-grid">
+        <div class="field"><label for="iv-client">Client</label><select id="iv-client" ${locked ? 'disabled' : ''}><option value="">Choose a client…</option>${B.clients.map(c => `<option value="${c.id}" ${c.id === I.client_id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></div>
+        <div class="field"><label>Bill to</label><div id="iv-billto" class="task-sub" style="padding-top:6px"></div></div>
+        <div class="field"><label for="iv-from">Work from</label><select id="iv-from" data-nosearch ${locked ? 'disabled' : ''}>${mOpt((I.period_from || '').slice(0, 7) || prevYm)}</select></div>
+        <div class="field"><label for="iv-to">Work to</label><select id="iv-to" data-nosearch ${locked ? 'disabled' : ''}>${mOpt((I.period_to || '').slice(0, 7) || prevYm)}</select></div>
+        ${locked ? '' : `<div class="field full"><div style="display:flex;gap:10px;flex-wrap:wrap;align-items:end">
+          <div class="field" style="margin:0"><label for="iv-split">Lines</label><select id="iv-split" data-nosearch><option value="month">One line per month</option><option value="project">One line per project per month</option><option value="one">One line for the whole period</option></select></div>
+          <div class="field" style="margin:0"><label for="iv-round">Hours</label><select id="iv-round" data-nosearch><option value="1">Round to whole hours</option><option value="0.5">Round to ½ hour</option><option value="0">Exact (2 decimals)</option></select></div>
+          <button class="btn" id="iv-fill" type="button">⏱ Fill from logged hours</button><span class="task-sub" id="iv-fillnote"></span></div></div>`}
+      </div>
+      <div class="table-wrap" style="margin-top:14px;border:1px solid var(--line);border-radius:10px"><table class="inv-lines"><thead><tr><th>Description</th><th>Qty (hrs)</th><th>Rate (₹)</th><th class="num">Amount</th><th></th></tr></thead><tbody id="iv-lines"></tbody></table></div>
+      ${locked ? '' : '<button class="btn sm" id="iv-addline" type="button" style="margin-top:8px">' + icon('plus') + 'Add line</button>'}
+      <div class="form-grid" style="margin-top:16px">
+        <div class="field"><label for="iv-date">Invoice date</label><input id="iv-date" type="date" value="${esc(I.invoice_date)}" ${locked ? 'disabled' : ''}></div>
+        <div class="field"><label for="iv-due">Due date</label><input id="iv-due" type="date" value="${esc(I.due_date || I.invoice_date)}" ${locked ? 'disabled' : ''}></div>
+        <div class="field"><label for="iv-terms">Terms</label><input type="text" id="iv-terms" value="${esc(I.terms || '')}" ${locked ? 'disabled' : ''}></div>
+        <div class="field"><label for="iv-tax">GST</label><select id="iv-tax" data-nosearch ${locked ? 'disabled' : ''}><option value="intra" ${I.intra_state ? 'selected' : ''}>CGST + SGST (same state)</option><option value="inter" ${I.intra_state ? '' : 'selected'}>IGST (other state)</option><option value="none" ${Number(I.gst_rate) === 0 ? 'selected' : ''}>No GST</option></select></div>
+        <div class="field full"><label for="iv-notes">Note on the invoice (optional)</label><textarea id="iv-notes" rows="2" ${locked ? 'disabled' : ''}>${esc(I.notes || '')}</textarea></div>
+      </div>
+      <div class="inv-sum" id="iv-sum"></div>
+      ${inv && inv.status !== 'draft' ? `<div class="form-grid" style="margin-top:12px;padding-top:12px;border-top:1px solid var(--line)">
+        <div class="field"><label for="iv-paidon">Paid on</label><input id="iv-paidon" type="date" value="${esc(I.paid_on || '')}" max="${today}"></div>
+        <div class="field"><label for="iv-paidamt">Amount received (₹)</label><input id="iv-paidamt" type="number" step="0.01" value="${I.paid_amount ?? ''}" placeholder="${r2(I.total)}"></div></div>` : ''}`,
+    footer: isNew || inv.status === 'draft'
+      ? `${inv?.id ? '<button class="btn danger" id="iv-del" style="margin-right:auto">Delete draft</button>' : ''}<button class="btn" data-close>Cancel</button><button class="btn" id="iv-report" type="button">${icon('download')}Work report</button><button class="btn" id="iv-save">Save draft</button><button class="btn primary" id="iv-final">Finalise and download PDF</button>`
+      : `${inv.status !== 'cancelled' ? '<button class="btn danger" id="iv-cancel" style="margin-right:auto">Cancel invoice</button>' : ''}<button class="btn" data-close>Close</button><button class="btn" id="iv-report" type="button">${icon('download')}Work report</button><button class="btn" id="iv-pdf">${icon('download')}PDF</button>${inv.status !== 'cancelled' ? `<button class="btn ok" id="iv-paid">${inv.status === 'paid' ? 'Save payment' : 'Mark as paid'}</button>` : ''}`,
+    onMount: (root, close) => {
+      $('[data-close]', root).onclick = close;
+      const billOf = () => B.bills.find(b => b.client_id === $('#iv-client', root).value) || null;
+      const rate = () => $('#iv-tax', root).value === 'none' ? 0 : Number(st.gst_rate ?? 18);
+      const paintBill = () => {
+        const c = B.clients.find(x => x.id === $('#iv-client', root).value), b = locked ? I.bill_to : billOf();
+        if (!c && !locked) { $('#iv-billto', root).innerHTML = 'Choose a client'; return; }
+        $('#iv-billto', root).innerHTML = b && (b.billing_name || b.name) ? `<b style="color:var(--ink)">${esc(b.billing_name || b.name)}</b>${b.gstin ? ` · GSTIN ${esc(b.gstin)}` : ' · no GSTIN'}${b.hourly_rate ? ` · ${inr0(b.hourly_rate)}/hr` : ''} ${locked ? '' : '<button class="btn link" type="button" id="iv-editbill">Edit</button>'}`
+          : `<span class="pill warn">No billing details</span> <button class="btn link" type="button" id="iv-editbill">Add them</button>`;
+        const eb = $('#iv-editbill', root); if (eb) eb.onclick = () => editBillingInline(c);
+        if (!locked && b) { const same = !b.gstin || stateOf(b.gstin) === (st.state_code || '29'); if ($('#iv-tax', root).value !== 'none') $('#iv-tax', root).value = same ? 'intra' : 'inter'; }
+        paintSum();
+      };
+      const editBillingInline = c => {   // nested popup: billing details, then back to this invoice
+        const keep = collect(); close();
+        editBilling(c, B, () => openInvoice({ ...(inv || {}), ...keep, id: inv?.id, status: inv?.status || 'draft', number: inv?.number || null, __new: isNew }, B));
+      };
+      const paintLines = () => { $('#iv-lines', root).innerHTML = I.items.map(lineRow).join('') || '<tr><td colspan="5" class="empty">No lines yet. Press “Fill from logged hours”, or Add line.</td></tr>';
+        $$('[data-line]', root).forEach(tr => { const i = +tr.dataset.line;
+          $$('[data-k]', tr).forEach(inp => inp.oninput = () => { const it = I.items[i]; it[inp.dataset.k] = inp.dataset.k === 'description' ? inp.value : (inp.value === '' ? null : Number(inp.value)); it.amount = r2((Number(it.qty) || 0) * (Number(it.rate) || 0)); $('[data-amt]', tr).textContent = inr(it.amount); paintSum(); }); });
+        $$('[data-rm]', root).forEach(b => b.onclick = () => { I.items.splice(+b.dataset.rm, 1); paintLines(); });
+        paintSum(); };
+      const paintSum = () => { const intra = $('#iv-tax', root).value !== 'inter', g = rate(), T = invTotals(I.items, g, intra);
+        $('#iv-sum', root).innerHTML = `<div><span>Sub total</span><b>${inr(T.subtotal)}</b></div>${g ? (intra ? `<div><span>CGST (${g / 2}%)</span><b>${inr(T.cgst)}</b></div><div><span>SGST (${g / 2}%)</span><b>${inr(T.sgst)}</b></div>` : `<div><span>IGST (${g}%)</span><b>${inr(T.igst)}</b></div>`) : ''}<div class="tot"><span>Total</span><b>${inr(T.total)}</b></div><div class="task-sub" style="grid-column:1/-1;text-align:right">${esc(inWords(T.total))}</div>`; };
+      const collect = () => { const intra = $('#iv-tax', root).value !== 'inter', g = rate(), T = invTotals(I.items, g, intra), b = billOf(), c = B.clients.find(x => x.id === $('#iv-client', root).value);
+        const fromM = $('#iv-from', root).value, toM = $('#iv-to', root).value;
+        return { client_id: c?.id || null, bill_to: locked ? I.bill_to : { name: b?.billing_name || c?.name || '', address: b?.address || '', gstin: b?.gstin || '', state_name: b?.state_name || '', state_code: b?.gstin ? stateOf(b.gstin) : (b?.state_code || st.state_code || '29') },
+          company: { name: st.company_name, address: st.address, phone: st.phone, email: st.email, gstin: st.gstin, pan: st.pan, sac_code: st.sac_code, bank_name: st.bank_name, account_name: st.account_name, account_no: st.account_no, ifsc: st.ifsc, branch: st.branch, account_type: st.account_type, footer_note: st.footer_note, state_code: st.state_code },
+          invoice_date: $('#iv-date', root).value || today, due_date: $('#iv-due', root).value || null, terms: $('#iv-terms', root).value.trim() || null,
+          period_from: `${fromM <= toM ? fromM : toM}-01`, period_to: monthBounds(fromM <= toM ? toM : fromM).last, items: I.items.map(({ hint, ...it }) => ({ ...it, amount: r2(it.amount) })), gst_rate: g, intra_state: intra, ...T, notes: $('#iv-notes', root).value.trim() || null }; };
+      $('#iv-client', root) && ($('#iv-client', root).onchange = paintBill);
+      $('#iv-tax', root) && ($('#iv-tax', root).onchange = paintSum);
+      $('#iv-date', root) && ($('#iv-date', root).onchange = e => { if (!inv) $('#iv-due', root).value = addDays(e.target.value, st.due_days || 0); });
+      $('#iv-addline', root) && ($('#iv-addline', root).onclick = () => { const b = billOf(); I.items.push({ description: b?.item_name || st.default_item || '', qty: null, rate: b?.hourly_rate ?? st.default_rate ?? null, unit: 'hrs', amount: 0 }); paintLines(); });
+      $('#iv-fill', root) && ($('#iv-fill', root).onclick = async () => {
+        const c = B.clients.find(x => x.id === $('#iv-client', root).value); if (!c) return toast('Choose the client first', 'bad');
+        let fromM = $('#iv-from', root).value, toM = $('#iv-to', root).value; if (fromM > toM) [fromM, toM] = [toM, fromM];
+        const btn = $('#iv-fill', root); btn.disabled = true; btn.textContent = 'Adding up hours…';
+        try {
+          const E = await effortData(`${fromM}-01`, monthBounds(toM).last, c.id), b = billOf() || {}, rt = Number(b.hourly_rate ?? st.default_rate ?? 0), list = Number(b.list_rate || 0), item = b.item_name || st.default_item || 'Digital Technical Support';
+          const step = Number($('#iv-round', root).value), round = h => step ? Math.round(h / step) * step : r2(h);
+          const ms = []; for (let m = fromM; m <= toM; m = (() => { const [y, mm] = m.split('-').map(Number), d = new Date(y, mm, 1); return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}`; })()) ms.push(m);
+          const mLong = m => dObj(m + '-01').toLocaleDateString('en-IN', { month: 'short', year: 'numeric' });
+          const desc = (label, h) => `${item}\n(${label} - Total ${num(h)}hrs @ Rs.${rt.toLocaleString('en-IN')}/hr)${list > rt ? `\n(Discounted from Rs.${list.toLocaleString('en-IN')}/hr)` : ''}`;
+          const mk = (label, mins, task, call, pids, month) => { const h = round(mins / 60); return { description: desc(label, h), qty: h, rate: rt, unit: 'hrs', amount: r2(h * rt), project_ids: pids, month, hint: `Logged ${num(r2(mins / 60))}h: ${num(r2(task / 60))}h tasks + ${num(r2(call / 60))}h calls` }; };
+          const split = $('#iv-split', root).value; let lines = [];
+          if (split === 'month') lines = ms.map(m => { const t = E.rows.reduce((s, r) => s + (r.taskByMonth[m] || 0), 0), cl = E.rows.reduce((s, r) => s + (r.callByMonth[m] || 0), 0); return mk(mLong(m), t + cl, t, cl, E.rows.filter(r => r.byMonth[m]).map(r => r.id).filter(Boolean), m); }).filter(x => x.qty > 0);
+          if (split === 'project') lines = ms.flatMap(m => E.rows.filter(r => r.byMonth[m]).map(r => { const l = mk(`${r.name}, ${mLong(m)}`, r.byMonth[m], r.taskByMonth[m] || 0, r.callByMonth[m] || 0, [r.id], m); return l; })).filter(x => x.qty > 0);
+          if (split === 'one') { const t = E.rows.reduce((s, r) => s + r.taskM, 0), cl = E.rows.reduce((s, r) => s + r.callM, 0); lines = [mk(fromM === toM ? mLong(fromM) : `${mLong(fromM)} – ${mLong(toM)}`, t + cl, t, cl, E.rows.map(r => r.id).filter(Boolean), null)].filter(x => x.qty > 0); }
+          I.items = lines; paintLines();
+          const tot = E.rows.reduce((s, r) => s + r.total, 0);
+          $('#iv-fillnote', root).textContent = tot ? `${num(r2(tot / 60))}h logged on ${E.rows.length} project${E.rows.length === 1 ? '' : 's'} of ${c.name}.${rt ? '' : ' Add the rate in billing details.'}` : `No time logged for ${c.name} in these months.`;
+          if (!b.billing_name) toast(`Add ${c.name}'s billing details (GSTIN, address) before finalising`, 'bad');
+        } catch (e) { toast(e.message, 'bad'); }
+        btn.disabled = false; btn.textContent = '⏱ Fill from logged hours';
+      });
+      $('#iv-report', root) && ($('#iv-report', root).onclick = async () => {
+        const c = B.clients.find(x => x.id === (locked ? I.client_id : $('#iv-client', root).value)); if (!c) return toast('Choose the client first', 'bad');
+        const projects = await q(sb.from('projects').select('*').eq('client_id', c.id)).catch(() => []);
+        const fromM = locked ? (I.period_from || '').slice(0, 7) : $('#iv-from', root).value, toM = locked ? (I.period_to || '').slice(0, 7) : $('#iv-to', root).value;
+        openEffortReport({ title: c.name, clientName: c.name, projects, month: fromM === toM ? fromM : '' });
+      });
+      const save = async (finalise) => {
+        const row = collect();
+        if (!row.client_id) return toast('Choose a client', 'bad');
+        if (!row.items.length || !row.items.some(it => it.amount > 0)) return toast('Add at least one line with an amount', 'bad');
+        if (row.items.some(it => !String(it.description || '').trim())) return toast('Every line needs a description', 'bad');
+        if (finalise && !row.bill_to.name) return toast('Add the client’s billing details first', 'bad');
+        if (finalise && !confirm(`Finalise this invoice for ${inr(row.total)}? It gets the next invoice number and can no longer be edited (only cancelled).`)) return;
+        if (finalise) { row.status = 'sent'; row.sent_on = istDate(); } else row.status = 'draft';
+        try {
+          const saved = inv?.id ? await q(sb.from('invoices').update(row).eq('id', inv.id).select().single()) : await q(sb.from('invoices').insert(row).select().single());
+          close(); toast(finalise ? `Invoice ${saved.number} created` : 'Draft saved'); if (finalise) printInvoice(saved, st); route();
+        } catch (e) { toast(invMissing(e) ? 'Run update_v25.sql in Supabase first' : e.message, 'bad'); }
+      };
+      $('#iv-save', root) && ($('#iv-save', root).onclick = () => save(false));
+      $('#iv-final', root) && ($('#iv-final', root).onclick = () => save(true));
+      $('#iv-pdf', root) && ($('#iv-pdf', root).onclick = () => printInvoice(inv, st));
+      $('#iv-del', root) && ($('#iv-del', root).onclick = async () => { if (!confirm('Delete this draft?')) return; try { await q(sb.from('invoices').delete().eq('id', inv.id)); close(); toast('Draft deleted'); route(); } catch (e) { toast(e.message, 'bad'); } });
+      $('#iv-cancel', root) && ($('#iv-cancel', root).onclick = async () => { if (!confirm(`Cancel invoice ${inv.number}? It stays in your records as cancelled; its number is not reused.`)) return; try { await q(sb.from('invoices').update({ status: 'cancelled' }).eq('id', inv.id)); close(); toast(`${inv.number} cancelled`); route(); } catch (e) { toast(e.message, 'bad'); } });
+      $('#iv-paid', root) && ($('#iv-paid', root).onclick = async () => { const on = $('#iv-paidon', root).value || today, amt = $('#iv-paidamt', root).value;
+        try { await q(sb.from('invoices').update({ status: 'paid', paid_on: on, paid_amount: amt === '' ? Number(inv.total) : Number(amt) }).eq('id', inv.id)); close(); toast(`${inv.number} marked paid`); route(); } catch (e) { toast(e.message, 'bad'); } });
+      paintBill(); paintLines();
+    } });
+}
+
+/* ---------- Invoice PDF (same layout as INV-000071) ---------- */
+const INV_CSS = `*{box-sizing:border-box}body{font-family:Figtree,Arial,sans-serif;color:#1B2430;margin:0;font-size:12.5px;line-height:1.45;background:#fff}
+  .inv{max-width:800px;margin:0 auto;padding:36px 40px;position:relative}
+  .top{display:flex;justify-content:space-between;gap:24px;align-items:flex-start}
+  .logo{display:inline-flex;background:#131C3F;border-radius:8px;padding:8px 14px;-webkit-print-color-adjust:exact;print-color-adjust:exact;margin-bottom:10px}.logo img{height:34px;display:block}
+  .co b{font-size:15px}.co div{color:#4A5565;white-space:pre-line}
+  .ttl{text-align:right}.ttl h1{font-size:30px;letter-spacing:.06em;margin:0;color:#131C3F}.ttl .no{font-weight:700;margin-top:2px}.ttl .bal{margin-top:14px;color:#5B6577;font-size:11.5px}.ttl .bal b{display:block;font-size:20px;color:#1B2430}
+  .meta{display:flex;justify-content:space-between;gap:24px;margin:26px 0 16px}.to{white-space:pre-line}.to .h{color:#5B6577;font-size:11.5px;margin-bottom:2px}.to b{font-size:13.5px}
+  .kv{display:grid;grid-template-columns:auto auto;gap:4px 14px;align-content:start}.kv span{color:#5B6577;text-align:right}.kv b{text-align:right}
+  table{width:100%;border-collapse:collapse;margin-top:6px}th{background:#131C3F;color:#fff;font-size:11px;text-align:left;padding:8px;-webkit-print-color-adjust:exact;print-color-adjust:exact}th.n,td.n{text-align:right;white-space:nowrap}
+  td{padding:9px 8px;border-bottom:1px solid #E3E7EC;vertical-align:top}td.d{white-space:pre-line}td .p{display:block;color:#5B6577;font-size:10.5px}
+  .sum{display:flex;justify-content:space-between;gap:24px;margin-top:14px}.words{max-width:55%;color:#4A5565}.words b{color:#1B2430}
+  .tot{min-width:280px;display:grid;grid-template-columns:1fr auto;gap:6px 18px}.tot span{text-align:right;color:#4A5565}.tot b{text-align:right}.tot .g{border-top:1px solid #1B2430;padding-top:6px;font-size:14px;color:#1B2430}
+  .bank{margin-top:26px;border-top:1px solid #E3E7EC;padding-top:14px;white-space:pre-line}.bank .h{font-weight:700;margin-bottom:4px}
+  .note{margin-top:14px;color:#4A5565;white-space:pre-line}.foot{margin-top:28px;text-align:center;color:#8A94A6;font-size:11px}
+  .stamp{position:absolute;top:120px;left:50%;transform:translateX(-50%) rotate(-18deg);font-size:80px;font-weight:800;color:rgba(181,58,43,.12);letter-spacing:.1em;pointer-events:none}
+  .hint{font-family:Arial,sans-serif;text-align:center;color:#5B6577;font-size:13px;padding:10px;background:#FCF1DE}@media print{.hint{display:none}.inv{padding:0}}`;
+function invoiceHTML(inv, st) {
+  const co = Object.keys(inv.company || {}).length ? inv.company : { name: st.company_name, address: st.address, phone: st.phone, email: st.email, gstin: st.gstin, pan: st.pan, bank_name: st.bank_name, account_name: st.account_name, account_no: st.account_no, ifsc: st.ifsc, branch: st.branch, account_type: st.account_type, footer_note: st.footer_note };
+  const b = inv.bill_to || {}, g = Number(inv.gst_rate || 0), intra = inv.intra_state !== false, items = inv.items || [];
+  const due = Number(inv.total) - (inv.status === 'paid' ? Number(inv.paid_amount ?? inv.total) : 0);
+  const pos = b.state_name ? `${b.state_name}${b.state_code ? ` (${b.state_code})` : ''}` : '';
+  return `<div class="inv">${inv.status === 'draft' ? '<div class="stamp">DRAFT</div>' : inv.status === 'cancelled' ? '<div class="stamp">CANCELLED</div>' : inv.status === 'paid' ? '<div class="stamp" style="color:rgba(30,138,90,.14)">PAID</div>' : ''}
+    <div class="top"><div class="co"><span class="logo"><img src="${esc(CONFIG.LOGO_URL)}" alt="" referrerpolicy="no-referrer" onerror="this.parentNode.remove()"></span><br><b>${esc(co.name || '')}</b><div>${esc(co.address || '')}</div><div>${esc([co.phone, co.email].filter(Boolean).join('\n'))}</div>${co.gstin ? `<div>GSTIN: ${esc(co.gstin)}</div>` : ''}</div>
+      <div class="ttl"><h1>${g ? 'TAX INVOICE' : 'INVOICE'}</h1><div class="no"># ${esc(inv.number || 'DRAFT')}</div><div class="bal">Balance Due<b>${inr(due)}</b></div></div></div>
+    <div class="meta"><div class="to"><div class="h">Bill To</div><b>${esc(b.name || '')}</b>\n${esc(b.address || '')}${b.gstin ? `\nGSTIN: ${esc(b.gstin)}` : ''}${pos ? `\n\nPlace Of Supply: ${esc(pos)}` : ''}</div>
+      <div class="kv"><span>Invoice Date :</span><b>${fmtNum(inv.invoice_date)}</b><span>Terms :</span><b>${esc(inv.terms || '')}</b><span>Due Date :</span><b>${fmtNum(inv.due_date || inv.invoice_date)}</b>${co.sac_code ? `<span>SAC :</span><b>${esc(co.sac_code)}</b>` : ''}</div></div>
+    <table><thead><tr><th style="width:28px">#</th><th>Description</th><th class="n">Qty</th><th class="n">Rate</th>${g ? (intra ? `<th class="n">CGST</th><th class="n">SGST</th>` : `<th class="n">IGST</th>`) : ''}<th class="n">Amount</th></tr></thead><tbody>
+      ${items.map((it, i) => { const a = r2(it.amount); return `<tr><td>${i + 1}</td><td class="d">${esc(it.description || '')}</td><td class="n">${num(it.qty)}</td><td class="n">${money2(it.rate)}</td>${g ? (intra ? `<td class="n">${money2(r2(a * g / 200))}<span class="p">${g / 2}%</span></td><td class="n">${money2(r2(a * g / 200))}<span class="p">${g / 2}%</span></td>` : `<td class="n">${money2(r2(a * g / 100))}<span class="p">${g}%</span></td>`) : ''}<td class="n">${money2(a)}</td></tr>`; }).join('')}
+    </tbody></table>
+    <div class="sum"><div class="words">Total In Words:<br><b>${esc(inWords(inv.total))}</b></div>
+      <div class="tot"><span>Sub Total</span><b>${money2(inv.subtotal)}</b>${g ? (intra ? `<span>CGST${g / 2} (${g / 2}%)</span><b>${money2(inv.cgst)}</b><span>SGST${g / 2} (${g / 2}%)</span><b>${money2(inv.sgst)}</b>` : `<span>IGST${g} (${g}%)</span><b>${money2(inv.igst)}</b>`) : ''}<span class="g"><b>Total</b></span><b class="g">${inr(inv.total)}</b>${inv.status === 'paid' ? `<span>Payment received</span><b>(-) ${inr(inv.paid_amount ?? inv.total)}</b>` : ''}<span class="g"><b>Balance Due</b></span><b class="g">${inr(due)}</b></div></div>
+    ${inv.notes ? `<div class="note">${esc(inv.notes)}</div>` : ''}
+    ${co.account_no ? `<div class="bank"><div class="h">Bank Details for Payment</div>Beneficiary Name - ${esc(co.account_name || co.name || '')}\nBank name: ${esc(co.bank_name || '')}\nAccount no.: ${esc(co.account_no)}\nIFSC / SWIFT CODE: ${esc(co.ifsc || '')}${co.branch ? `\nBranch Name: ${esc(co.branch)}` : ''}${co.account_type ? `\nAccount Type : ${esc(co.account_type)}` : ''}${co.pan ? `\nPAN - ${esc(co.pan)}` : ''}</div>` : ''}
+    ${co.footer_note ? `<div class="note">${esc(co.footer_note)}</div>` : ''}
+    <div class="foot">This is a computer-generated invoice.</div></div>`;
+}
+const money2 = n => Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const fmtNum = d => d ? String(d).slice(0, 10).split('-').reverse().join('/') : '';
+function printInvoice(inv, st) {
+  if (!inv) return;
+  const w = window.open('', '_blank');
+  if (!w) return toast('Allow pop-ups for this site to download the PDF', 'bad');
+  const name = `${inv.number || 'Draft-invoice'}-${(inv.bill_to?.name || '').replace(/[^\w]+/g, '-')}`;
+  w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${esc(name)}</title><link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;600;700;800&display=swap" rel="stylesheet"><style>${INV_CSS}</style></head>
+    <body><div class="hint">In the print window, choose <b>Save as PDF</b> as the destination.</div>${invoiceHTML(inv, st)}<script>window.onload=()=>setTimeout(()=>window.print(),500)<\/script></body></html>`);
+  w.document.close();
+}
+
 /* My payslips (everyone) */
 const payrollMissing = e => /schema cache|does not exist|payroll_details|salary_structures|payslips/i.test(e?.message || '');
 const payrollSetupNote = '<div class="card empty"><b>Payroll is not switched on yet.</b><br>An admin needs to run <b>update_v16.sql</b> in Supabase (SQL Editor → New query → Run), then refresh this page.</div>';
@@ -4105,6 +4623,7 @@ function deactivateEmployee(p) {
   openModal({
     title: `Deactivate ${p.full_name}`,
     body: `<p style="margin-top:0">${esc(p.full_name)} will no longer be able to sign in. <b>All their history is kept</b> (attendance, leave, payslips, EOD reports, time) and you can reactivate them any time.</p>
+      <div class="note" style="margin-bottom:12px;border-left-color:var(--warn)"><b>Going on leave and coming back?</b> Don't deactivate. Approve their leave instead: their tasks, projects and history stay exactly where they are.</div>
       <div class="field"><label for="d-to">Hand over their open tasks, leads and projects to</label><select id="d-to"><option value="">Nobody (leave them as they are)</option>${others.map(x => `<option value="${x.id}" ${x.id === p.manager_id ? 'selected' : ''}>${esc(x.full_name || x.email)}</option>`).join('')}</select></div>`,
     footer: `<button class="btn" data-close>Cancel</button><button class="btn danger" id="d-go">Deactivate</button>`,
     onMount: (root, close) => {
@@ -4158,7 +4677,7 @@ async function editEmployee(id) {
     onMount: (root, close) => {
       $('[data-close]', root).onclick = close;
       $('#f-off', root) && ($('#f-off', root).onclick = () => { close(); deactivateEmployee(p); });
-      $('#f-on', root) && ($('#f-on', root).onclick = async () => { try { await q(sb.rpc('admin_reactivate_employee', { p_emp: id })); close(); toast(`${p.full_name} can sign in again`); await loadDirectory(); route(); } catch (e) { toast(e.message, 'bad'); } });
+      $('#f-on', root) && ($('#f-on', root).onclick = async () => { try { let msg; try { msg = await q(sb.rpc('admin_reactivate_employee', { p_emp: id, p_return: true })); } catch (e2) { if (!/p_return|schema cache|Could not find/i.test(e2.message)) throw e2; msg = await q(sb.rpc('admin_reactivate_employee', { p_emp: id })); } close(); toast(`${p.full_name} can sign in again${/given back/.test(msg || '') ? '. ' + String(msg).split('; ')[1] : ''}`); await loadDirectory(); route(); } catch (e) { toast(e.message, 'bad'); } });
       $('#f-del', root) && ($('#f-del', root).onclick = () => { close(); deleteEmployeeForever(p); });
       $('#f-pw', root).onclick = async () => {
         const pw = prompt(`New temporary password for ${p.full_name} (at least 8 characters).\nShare it with them privately and ask them to change it in My profile.`);
@@ -4219,7 +4738,7 @@ VIEWS.settings = async el => {
         <div class="field"><label for="st-drive">Shared drive link</label><input id="st-drive" type="url" value="${esc(st.drive_url || '')}" placeholder="https://drive.google.com/drive/folders/…"><span class="hint">Shown to everyone in Knowledge base → Company files.</span></div>
         <button class="btn primary" id="st-drive-save" style="margin-top:12px">Save link</button></div></div>
       <div class="card"><div class="card-h"><h2>EOD report email</h2></div><div class="card-b">
-        <div class="field"><label for="eod-to">Send every EOD report to</label><textarea id="eod-to" rows="2" placeholder="support@sharvii.com, mounika@sharvii.com">${esc(st.eod_recipients || '')}</textarea><span class="hint">Separate emails with commas. The person's manager is added automatically and they get a copy.</span></div>
+        <div class="field"><label for="eod-to">Send every EOD report to <span class="task-sub" style="font-weight:400">(also used for “Open in Gmail”)</span></label><textarea id="eod-to" rows="2" placeholder="support@sharvii.com, mounika@sharvii.com">${esc(st.eod_recipients || '')}</textarea><span class="hint">Separate emails with commas. The person's manager is added automatically and they get a copy.</span></div>
         <label class="check" style="margin-top:12px"><input type="checkbox" id="eod-on" ${st.eod_email_enabled ? 'checked' : ''}> Email every EOD report automatically</label>
         <span class="hint muted" style="display:block;font-size:12.5px;margin-top:4px">Goes to the people above, with the team member in CC. Replies go to the team member. Turn on only after the <b>send-eod</b> email function is set up.</span>
         <button class="btn primary" id="eod-to-save" style="margin-top:12px">Save</button></div></div>
@@ -4292,7 +4811,7 @@ VIEWS.tasks = async el => {
   const today = istDate();
   // ---- remembered filters ----
   const key = 'sp-task-filters-' + S.me.id;
-  if (!S.tf) { try { S.tf = JSON.parse(localStorage.getItem(key) || 'null'); } catch { } }
+  if (!S.tf) { try { const saved = JSON.parse(localStorage.getItem(key) || 'null'); if (saved) S.tf = { view: saved.view, status: saved.status, sort: saved.sort, size: saved.size }; } catch { } }   // date, project and person filters are not remembered between visits, so nothing stays hidden after a break
   S.tf = Object.assign({ view: 'mine', status: 'open', project: '', assignee: '', priority: '', due: '', period: '', dateField: 'due', from: '', to: '', sort: 'smart', q: '', page: 0, size: 25 }, S.tf || {});
   if (S.tf.view === 'all' && !canSeeAll()) S.tf.view = 'mine';
   if (isObs()) { S.tf.view = 'all'; S.taskTab = 'list'; }
