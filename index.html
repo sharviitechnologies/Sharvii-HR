@@ -2579,7 +2579,7 @@ async function openProject(pr, prefill = {}) {
   openModal({
     title: isNew ? 'New project' : 'Edit project',
     body: `<div class="form-grid">
-      <div class="field full"><label for="pr-client">Client <span class="task-sub" style="font-weight:400">· every project belongs to a client, or is internal</span></label><div style="display:flex;gap:8px;align-items:stretch"><div style="flex:1;min-width:0"><select id="pr-client" data-search><option value="">Internal (no client)</option>${clients.map(c => `<option value="${c.id}" ${c.id === p.client_id || (!p.client_id && p.client && c.name.toLowerCase() === String(p.client).toLowerCase()) ? 'selected' : ''}>${esc(c.name)}${c.status === 'past' ? ' (past)' : ''}</option>`).join('')}</select></div><button class="btn sm" type="button" id="pr-newclient" title="Add a new client">${icon('plus')}New</button></div></div>
+      <div class="field full"><label for="pr-client">Client <span class="task-sub" style="font-weight:400">· every project belongs to a client, or is internal</span></label><div style="display:flex;gap:8px;align-items:stretch"><div style="flex:1;min-width:0"><select id="pr-client" data-search><option value="">Internal (no client)</option>${clients.filter(c => c.status !== 'past' || c.id === p.client_id).map(c => `<option value="${c.id}" ${c.id === p.client_id || (!p.client_id && p.client && c.name.toLowerCase() === String(p.client).toLowerCase()) ? 'selected' : ''}>${esc(c.name)}${c.status === 'past' ? ' (exited)' : ''}</option>`).join('')}</select></div><button class="btn sm" type="button" id="pr-newclient" title="Add a new client">${icon('plus')}New</button></div></div>
       <div class="field full"><label for="pr-name">Project name <span class="must">*</span></label><input id="pr-name" type="text" value="${esc(p.name || '')}" placeholder="e.g. YFS website redesign, YFS monthly technical support"><span class="hint" id="pr-name-hint">Name the piece of work, not the client. One client can have many projects.</span></div>
       <div class="field"><label for="pr-owner">Project manager</label><select id="pr-owner"><option value="">None</option>${pms.map(m => `<option value="${m.id}" ${m.id === p.owner_id ? 'selected' : ''}>${esc(m.full_name || m.email)}</option>`).join('')}</select></div>
       <div class="field"><label for="pr-start">Start date</label><input id="pr-start" type="date" value="${esc(p.start_date || istDate())}"></div>
@@ -4030,7 +4030,8 @@ const SOCIAL = {
   youtube: ['YouTube', '<rect x="2.5" y="6" width="19" height="12" rx="4"/><path d="M10 9.5v5l4.5-2.5z"/>'],
   drive_url: ['Google Drive folder', '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>']
 };
-const CSTATUS = { active: ['ok', 'Active'], past: ['muted', 'Past client'], prospect: ['info', 'Prospect'] };
+const CSTATUS = { active: ['ok', 'Active'], past: ['bad', 'Exited'], prospect: ['info', 'Prospect'] };   // 'past' = exited client
+const exitedPill = c => c?.status === 'past' ? `<span class="pill bad" title="${esc(c.exit_reason || '')}">Exited${c.exited_on ? ` ${fmtShort(c.exited_on)}` : ''}</span>` : '';
 const sicon = (k, cls = '') => `<svg class="ic ${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${SOCIAL[k][1]}</svg>`;
 const socialLinks = c => Object.keys(SOCIAL).filter(k => c[k]).map(k => `<a class="soc" href="${esc(c[k])}" target="_blank" rel="noopener" title="${SOCIAL[k][0]}" aria-label="${SOCIAL[k][0]}">${sicon(k)}</a>`).join('');
 const waLink = n => { const d = String(n || '').replace(/\D/g, ''); return d ? `https://wa.me/${d.length === 10 ? '91' + d : d}` : ''; };
@@ -4049,12 +4050,12 @@ VIEWS.clients = async (el, param) => {
   const list = clients.filter(c => filter === 'all' || c.status === filter);
   const count = k => clients.filter(c => k === 'all' || c.status === k).length;
   el.innerHTML = `<div class="toolbar">
-      <div class="field"><label>Show</label><div class="seg">${[['active', 'Active'], ['prospect', 'Prospects'], ['past', 'Past'], ['all', 'All']].map(([v, l]) => `<button data-cf="${v}" class="${filter === v ? 'on' : ''}">${l} (${count(v)})</button>`).join('')}</div></div>
+      <div class="field"><label>Show</label><div class="seg">${[['active', 'Active'], ['prospect', 'Prospects'], ['past', 'Exited'], ['all', 'All']].map(([v, l]) => `<button data-cf="${v}" class="${filter === v ? 'on' : ''}">${l} (${count(v)})</button>`).join('')}</div></div>
       <div class="field grow"><label for="cl-q">Search</label><input id="cl-q" type="search" placeholder="Client, contact, email, city…"></div>
       <button class="btn primary" id="cl-new">${icon('plus')}New client</button></div>
     ${list.length ? `<div class="cl-grid" id="cl-items">${list.map(c => { const ps = projects.filter(p => p.client_id === c.id); const [pc, pl] = CSTATUS[c.status] || CSTATUS.active;
       return `<div class="cl-card" role="link" tabindex="0" data-href="#/clients/${c.id}" data-s="${esc([c.name, c.contact_name, c.email, c.phone, c.city, c.country, c.kind, c.contact2_name, c.contact2_email, ...(c.services || [])].join(' ').toLowerCase())}">
-        <div class="cl-top"><span class="avatar">${esc(initials(c.name))}</span><div style="flex:1;min-width:0"><b>${esc(c.name)}</b><div class="task-sub">${esc([c.kind, c.city, c.country].filter(Boolean).join(' · ') || '—')}</div></div><span class="pill ${pc}">${pl}</span></div>
+        <div class="cl-top"><span class="avatar">${esc(initials(c.name))}</span><div style="flex:1;min-width:0"><b>${esc(c.name)}</b><div class="task-sub">${esc([c.kind, c.city, c.country].filter(Boolean).join(' · ') || '—')}</div></div>${c.status === 'past' ? exitedPill(c) : `<span class="pill ${pc}">${pl}</span>`}</div>
         ${(c.services || []).length ? `<div style="display:flex;flex-wrap:wrap;gap:5px">${c.services.slice(0, 4).map(t => `<span class="tag-chip static sm">${esc(t)}</span>`).join('')}${c.services.length > 4 ? `<span class="task-sub">+${c.services.length - 4}</span>` : ''}</div>` : ''}
         ${c.contact_name || c.email || c.phone ? `<div class="cl-contact">${c.contact_name ? `<div>${icon('people')}${esc(c.contact_name)}</div>` : ''}${c.email ? `<div>${icon('mail')}${esc(c.email)}</div>` : ''}${c.phone ? `<div>${icon('phone')}${esc(c.phone)}</div>` : ''}</div>` : ''}
         ${(() => { const [tm, cm] = cliM(c.id); return tm || cm ? `<div class="task-sub">This month: <b>${hm(tm)}</b> tasks · <b>${hm(cm)}</b> calls</div>` : ''; })()}
@@ -4098,8 +4099,9 @@ async function clientPage(el, id) {
   el.innerHTML = `<a class="back" href="#/clients">${icon('back')}All clients</a>
     <div class="card person-head"><span class="avatar lg">${esc(initials(c.name))}</span>
       <div style="min-width:0"><h2>${esc(c.name)}</h2><div class="muted">${esc([c.kind, c.city, c.country].filter(Boolean).join(' · '))}</div>
-        <div style="margin-top:8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span class="pill ${pc}">${pl}</span>${c.started_on ? `<span class="task-sub">Client since ${fmtDate(c.started_on)}</span>` : ''}</div></div>
-      <div class="right">${c.email ? `<a class="btn" href="mailto:${esc(c.email)}">${icon('mail')}Email</a>` : ''}${c.phone ? `<a class="btn" href="tel:${esc(c.phone)}">${icon('phone')}Call</a>` : ''}${c.whatsapp || c.phone ? `<a class="btn" href="${waLink(c.whatsapp || c.phone)}" target="_blank" rel="noopener">WhatsApp</a>` : ''}<button class="btn primary" id="cp-edit">Edit</button>${isAdmin() ? `<button class="btn" id="cp-merge" title="Merge a duplicate client into another">Merge</button>` : ''}${isAdmin() ? `<button class="btn danger" id="cp-del" title="Delete client">${icon('trash')}</button>` : ''}</div></div>
+        <div style="margin-top:8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">${c.status === 'past' ? exitedPill(c) : `<span class="pill ${pc}">${pl}</span>`}${c.started_on ? `<span class="task-sub">Client since ${fmtDate(c.started_on)}${c.status === 'past' && c.exited_on ? ` · exited ${fmtDate(c.exited_on)}` : ''}</span>` : ''}</div>
+        ${c.status === 'past' ? `<div class="note" style="margin-top:10px;border-left-color:var(--bad);background:var(--bad-soft)"><b>No longer a Sharvii client.</b>${c.exit_reason ? ` ${esc(c.exit_reason.replace(/[.\s]+$/, ''))}.` : ''} Their projects, time and invoices are kept for the record.</div>` : ''}</div>
+      <div class="right">${c.email ? `<a class="btn" href="mailto:${esc(c.email)}">${icon('mail')}Email</a>` : ''}${c.phone ? `<a class="btn" href="tel:${esc(c.phone)}">${icon('phone')}Call</a>` : ''}${c.whatsapp || c.phone ? `<a class="btn" href="${waLink(c.whatsapp || c.phone)}" target="_blank" rel="noopener">WhatsApp</a>` : ''}${isMgr() ? (c.status === 'past' ? '<button class="btn ok" id="cp-react">Re-activate</button>' : '<button class="btn" id="cp-exit">Mark as exited</button>') : ''}<button class="btn primary" id="cp-edit">Edit</button>${isAdmin() ? `<button class="btn" id="cp-merge" title="Merge a duplicate client into another">Merge</button>` : ''}${isAdmin() ? `<button class="btn danger" id="cp-del" title="Delete client">${icon('trash')}</button>` : ''}</div></div>
     <div class="card effort-card">
       <div class="card-h"><h2>Effort</h2><span class="sub">${esc(mLabel(month))}</span>
         <div class="right"><select id="cp-month" class="mini" data-nosearch aria-label="Period"><option value="">All time</option>${months.map(m => `<option value="${m}" ${m === month ? 'selected' : ''}>${mLabel(m)}</option>`).join('')}</select><button class="btn sm primary ro-ok" id="cp-xls">${icon('download')}Download report</button></div></div>
@@ -4133,6 +4135,10 @@ async function clientPage(el, id) {
   $('#cp-month').onchange = e => { S.cliMonth = { ...(S.cliMonth || {}), [id]: e.target.value }; route(); };
   $('#cp-xls').onclick = () => openEffortReport({ title: c.name, clientName: c.name, projects, month });
   $('#cp-merge') && ($('#cp-merge').onclick = () => openMerge('client', c));
+  $('#cp-exit') && ($('#cp-exit').onclick = () => exitClient(c, projects));
+  $('#cp-react') && ($('#cp-react').onclick = async () => { if (!confirm(`Re-activate ${c.name} as a current client?`)) return;
+    try { await q(sb.from('clients').update({ status: 'active', exited_on: null, exit_reason: null }).eq('id', c.id)); toast(`${c.name} is an active client again`); route(); }
+    catch (e) { try { await q(sb.from('clients').update({ status: 'active' }).eq('id', c.id)); toast(`${c.name} is an active client again`); route(); } catch (e2) { toast(e2.message, 'bad'); } } });
   $('#cp-del') && ($('#cp-del').onclick = async () => {
     if (!confirm(`Delete the client "${c.name}"?\n\nTheir projects are kept (without a client), and an admin can restore the client from Leave & holidays → Recycle bin.`)) return;
     try { await q(sb.from('clients').delete().eq('id', c.id)); toast('Client deleted. It can be restored from the Recycle bin.'); location.hash = '#/clients'; } catch (e) { toast(e.message, 'bad'); }
@@ -4271,6 +4277,29 @@ function reportPDF(w, R) {
   w.document.close();
 }
 
+function exitClient(c, projects = []) {
+  const open = projects.filter(p => p.status !== 'completed');
+  openModal({ title: `Mark ${c.name} as exited`,
+    body: `<p style="margin-top:0">Use this when <b>${esc(c.name)}</b> is no longer a Sharvii client. Everything stays for the record (projects, time, invoices, minutes), and the client is shown as <span class="pill bad">Exited</span> everywhere.</p>
+      <div class="form-grid">
+        <div class="field"><label for="ex-date">Exited on</label><input id="ex-date" type="date" value="${istDate()}" max="${istDate()}"></div>
+        <div class="field full"><label for="ex-why">Reason <span class="task-sub" style="font-weight:400">(internal)</span></label><textarea id="ex-why" rows="2" placeholder="e.g. Contract ended in November; moved work in-house"></textarea></div>
+        ${open.length ? `<label class="check full"><input type="checkbox" id="ex-close" checked> Also close their ${open.length} open project${open.length === 1 ? '' : 's'} (${esc(open.map(p => p.name).join(', '))}), so go-live alerts stop</label>` : ''}
+      </div>`,
+    footer: '<button class="btn" data-close>Cancel</button><button class="btn danger" id="ex-go">Mark as exited</button>',
+    onMount: (root, close) => {
+      $('[data-close]', root).onclick = close;
+      $('#ex-go', root).onclick = async () => {
+        const d = $('#ex-date', root).value || istDate(), why = $('#ex-why', root).value.trim() || null, b = $('#ex-go', root); b.disabled = true;
+        try {
+          try { await q(sb.from('clients').update({ status: 'past', exited_on: d, exit_reason: why }).eq('id', c.id)); }
+          catch (e) { if (!/exited_on|exit_reason/.test(e.message)) throw e; await q(sb.from('clients').update({ status: 'past' }).eq('id', c.id)); }   // before update_v30
+          if (open.length && $('#ex-close', root)?.checked) await q(sb.from('projects').update({ status: 'completed' }).in('id', open.map(p => p.id)));
+          close(); toast(`${c.name} marked as exited`); route();
+        } catch (e) { toast(e.message, 'bad'); b.disabled = false; }
+      };
+    } });
+}
 function openClient(c0, prefill = {}) {
   const isNew = !c0, c = c0 || { status: 'active', kind: 'NGO', ...prefill };
   const f = (id, label, val, type = 'text', ph = '', full = false) => `<div class="field${full ? ' full' : ''}"><label for="${id}">${label}</label><input id="${id}" type="${type}" value="${esc(val || '')}" placeholder="${esc(ph)}"></div>`;
@@ -4595,7 +4624,7 @@ function openInvoice(inv, B) {
   openModal({ title: isNew ? 'New invoice' : `Invoice ${inv.number || '(draft)'}`, wide: true,
     body: `${locked ? `<div class="note" style="margin-bottom:14px"><span class="pill ${sc}">${sl}</span> This invoice is finalised, so its lines and amounts are locked. You can mark it paid or cancelled.</div>` : ''}
       <div class="form-grid">
-        <div class="field"><label for="iv-client">Client</label><select id="iv-client" ${locked ? 'disabled' : ''}><option value="">Choose a client…</option>${B.clients.map(c => `<option value="${c.id}" ${c.id === I.client_id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></div>
+        <div class="field"><label for="iv-client">Client</label><select id="iv-client" ${locked ? 'disabled' : ''}><option value="">Choose a client…</option>${B.clients.map(c => `<option value="${c.id}" ${c.id === I.client_id ? 'selected' : ''}>${esc(c.name)}${c.status === 'past' ? ' (exited)' : ''}</option>`).join('')}</select></div>
         <div class="field"><label>Bill to</label><div id="iv-billto" class="task-sub" style="padding-top:6px"></div></div>
         <div class="field"><label for="iv-from">Work from</label><select id="iv-from" data-nosearch ${locked ? 'disabled' : ''}>${mOpt((I.period_from || '').slice(0, 7) || prevYm)}</select></div>
         <div class="field"><label for="iv-to">Work to</label><select id="iv-to" data-nosearch ${locked ? 'disabled' : ''}>${mOpt((I.period_to || '').slice(0, 7) || prevYm)}</select></div>
