@@ -639,6 +639,12 @@ body.ro #t-addtime, body.ro #cp-proj, body.ro #kb-new, body.ro #kb-new2, body.ro
 body.ro #pr-gen, body.ro #pr-pub, body.ro [data-psa], body.ro [data-psp], body.ro [data-psu], body.ro [data-psd], body.ro .req-act,
 body.ro #h-form, body.ro [data-save-lt], body.ro [data-restore], body.ro [data-del-h], body.ro #e-add, body.ro #ld-new, body.ro #cl-new { display:none !important }
 body.ro .ro-lock .dialog-f .btn.primary:not(.ro-ok), body.ro .ro-lock .dialog-f .btn.danger:not(.ro-ok) { display:none !important }
+/* ---------- v26: meeting minutes ---------- */
+.mom-act{display:grid;grid-template-columns:minmax(200px,1fr) 170px 150px auto 34px;gap:8px;align-items:center;margin-bottom:6px}
+.mom-act .check{white-space:nowrap;font-size:13px}
+@media (max-width:760px){.mom-act{grid-template-columns:1fr 1fr}}
+.chips-pick{display:flex;flex-wrap:wrap;gap:6px}.chip-ck{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);border-radius:99px;padding:4px 12px 4px 8px;font-size:13.5px;cursor:pointer;background:var(--surface)}
+.chip-ck:has(input:checked){background:var(--brand-soft,#E6F4EA);border-color:var(--brand)}
 /* ---------- v25: invoices, EOD email ---------- */
 .inv-lines td{vertical-align:top}.inv-lines textarea{width:100%;min-width:280px;min-height:86px;font-size:13.5px;line-height:1.45}
 .inv-sum{display:grid;grid-template-columns:1fr auto;gap:6px 24px;max-width:380px;margin:16px 0 0 auto;font-variant-numeric:tabular-nums}
@@ -1290,9 +1296,10 @@ async function openTimeEntry(opts = {}) {
             await q(sb.rpc('edit_time_entry', { p_id: ed.id, p_date: $('#te-date', root).value, p_start: $('#te-from', root).value, p_end: $('#te-to', root).value, p_note: $('#te-note', root).value.trim() || null, p_activity: ed.task_id ? null : act, p_project_id: ed.task_id ? null : ($('#te-proj', root).value || null), p_reason: $('#te-reason', root)?.value.trim() || null }));
             close(); toast(`Saved · ${added}`); await refreshRunning(); if (opts.onSaved) opts.onSaved(); else route(); return;
           }
-          await q(sb.rpc('add_time_entry', { p_task_id: taskId, p_activity: act, p_date: $('#te-date', root).value, p_start: $('#te-from', root).value, p_end: $('#te-to', root).value, p_note: $('#te-note', root).value.trim() || null, p_project_id: type === 'act' ? ($('#te-proj', root).value || null) : null }));
+          const added_log = await q(sb.rpc('add_time_entry', { p_task_id: taskId, p_activity: act, p_date: $('#te-date', root).value, p_start: $('#te-from', root).value, p_end: $('#te-to', root).value, p_note: $('#te-note', root).value.trim() || null, p_project_id: type === 'act' ? ($('#te-proj', root).value || null) : null }));
           close(); toast(`Added ${added}`); await refreshRunning();
           if (opts.onSaved) opts.onSaved(); else route();
+          if (type === 'act' && MEETING_RX.test(act || '') && added_log?.id) setTimeout(() => openMinutes({ topic: act, project_id: added_log.project_id || null, meeting_date: $('#te-date', root)?.value || istDate(new Date(added_log.started_at)), log_id: added_log.id }), 400);
         } catch (e) { toast(e.message, 'bad'); b.disabled = false; }
       };
     }
@@ -2328,6 +2335,32 @@ function taskListModal(title, list) {
     onMount: (root) => $$('[data-open]', root).forEach(r => r.onclick = () => openTask(list.find(t => t.id === r.dataset.open)))
   });
 }
+/* ---------- Merge a duplicate client or project into the one you keep (admins) ---------- */
+async function openMerge(kind, cur) {
+  const isC = kind === 'client';
+  const list = isC ? (await loadClients()).filter(x => x.id !== cur.id) : (await q(sb.from('projects').select('id,name,client,status').order('name')).catch(() => [])).filter(x => x.id !== cur.id);
+  openModal({ title: `Merge ${isC ? 'client' : 'project'}: ${cur.name}`,
+    body: `<p style="margin-top:0">Use this when the same ${isC ? 'client' : 'project'} was added twice. Everything on <b>${esc(cur.name)}</b> moves to the one you keep, then <b>${esc(cur.name)}</b> is deleted (it stays in the Recycle bin).</p>
+      <p class="task-sub">${isC ? 'Moves: its projects, invoices, billing details (if the kept client has none) and meeting minutes. Empty details on the kept client (phone, email, address…) are filled from this one.' : 'Moves: its tasks, logged time and calls, meeting minutes, documents, comments and members. Missing dates, Drive link and budget are taken from this one.'}</p>
+      <div class="field"><label for="mg-into">Keep this ${isC ? 'client' : 'project'}</label><select id="mg-into"><option value="">Choose…</option>${list.map(x => `<option value="${x.id}">${esc(x.name)}${!isC && x.client ? ` · ${esc(x.client)}` : ''}</option>`).join('')}</select></div>`,
+    footer: '<button class="btn" data-close>Cancel</button><button class="btn primary" id="mg-go" disabled>Merge</button>',
+    onMount: (root, close) => {
+      $('[data-close]', root).onclick = close;
+      $('#mg-into', root).onchange = e => { $('#mg-go', root).disabled = !e.target.value; $('#mg-go', root).textContent = e.target.value ? `Merge into ${list.find(x => x.id === e.target.value).name}` : 'Merge'; };
+      $('#mg-go', root).onclick = async () => {
+        const into = list.find(x => x.id === $('#mg-into', root).value); if (!into) return;
+        if (!confirm(`Merge “${cur.name}” into “${into.name}”?
+
+Everything moves to “${into.name}” and “${cur.name}” is deleted.`)) return;
+        const b = $('#mg-go', root); b.disabled = true; b.textContent = 'Merging…';
+        try {
+          const msg = await q(sb.rpc(isC ? 'admin_merge_clients' : 'admin_merge_projects', { p_from: cur.id, p_into: into.id }));
+          close(); toast(String(msg || 'Merged')); S.projects = await q(sb.from('projects').select('*').order('name')).catch(() => S.projects); S.clients = null;
+          location.hash = isC ? `#/clients/${into.id}` : `#/project/${into.id}`;
+        } catch (e) { toast(/admin_merge|schema cache|Could not find/i.test(e.message) ? 'Run update_v27.sql in Supabase first' : e.message, 'bad'); b.disabled = false; b.textContent = 'Merge'; }
+      };
+    } });
+}
 async function deleteProject(pr, after) {
   if (!confirm(`Delete the project "${pr.name}"?\n\nIts tasks are kept (they just lose the project link), and an admin can restore the project from Leave & holidays → Recycle bin, which also re-links its tasks.`)) return;
   try { await q(sb.from('projects').delete().eq('id', pr.id)); toast('Project deleted. It can be restored from the Recycle bin.'); S.projects = await q(sb.from('projects').select('*').order('name')).catch(() => S.projects); after ? after() : route(); }
@@ -2720,13 +2753,14 @@ VIEWS.project = async (el, id) => {
         <div class="muted">${pr.client_id && canSeeAll() ? `<a class="plink" href="#/clients/${pr.client_id}"><b>${esc(pr.client || 'Client')}</b></a>` : esc(pr.client || 'Internal')}${pr.owner_id ? ` · PM ${esc(nameOf(pr.owner_id))}` : ''}${pr.start_date || pr.due_date ? ` · ${pr.start_date ? fmtShort(pr.start_date) : '…'} → ${pr.due_date ? fmtDate(pr.due_date) : '…'}` : ''}${pr.go_live_date || pr.live_on ? ` · Go-live ${pr.live_on ? fmtShort(pr.live_on) : fmtShort(pr.go_live_date)} <span class="pill ${goLiveInfo(pr, today).cls}">${esc(goLiveInfo(pr, today).txt)}</span>` : ''}</div>
         ${pr.description ? `<p style="margin:10px 0 0;color:var(--ink-2);white-space:pre-line">${esc(pr.description)}</p>` : ''}
       </div>
-      <div class="right"><span class="pill ${pc}">${pl}</span>${pr.drive_url ? `<a class="btn" href="${esc(pr.drive_url)}" target="_blank" rel="noopener">📁 Drive folder</a>` : ''}${isMgr() && !pr.live_on && pr.status !== 'completed' ? `<button class="btn ok" id="pv-live">🚀 Mark as live</button>` : ''}${canSeeAll() ? `<button class="btn ro-ok" id="pv-report">${icon('download')}Report</button>` : ''}${isMgr() ? '<button class="btn" id="pv-move" title="Move tasks into another project">Move tasks</button><button class="btn" id="pv-edit">Edit project</button>' : ''}${isAdmin() ? `<button class="btn danger" id="pv-del" title="Delete project">${icon('trash')}</button>` : ''}<button class="btn primary" id="pv-add">${icon('plus')}Add task</button></div>
+      <div class="right"><span class="pill ${pc}">${pl}</span>${pr.drive_url ? `<a class="btn" href="${esc(pr.drive_url)}" target="_blank" rel="noopener">📁 Drive folder</a>` : ''}${isMgr() && !pr.live_on && pr.status !== 'completed' ? `<button class="btn ok" id="pv-live">🚀 Mark as live</button>` : ''}${canSeeAll() ? `<button class="btn ro-ok" id="pv-report">${icon('download')}Report</button>` : ''}${isMgr() ? '<button class="btn" id="pv-move" title="Move tasks into another project">Move tasks</button><button class="btn" id="pv-edit">Edit project</button>' : ''}${isAdmin() ? '<button class="btn" id="pv-merge" title="Merge this duplicate project into another">Merge</button>' : ''}${isAdmin() ? `<button class="btn danger" id="pv-del" title="Delete project">${icon('trash')}</button>` : ''}<button class="btn primary" id="pv-add">${icon('plus')}Add task</button></div>
     </div>
-    <div class="tabs" role="tablist">${[['overview', 'Overview'], ['board', 'Board'], ['list', 'List'], ['timeline', 'Timeline'], ['log', 'Work log']].map(([v, l]) => `<button data-pv="${v}" class="${view === v ? 'on' : ''}">${l}</button>`).join('')}</div>
+    <div class="tabs" role="tablist">${[['overview', 'Overview'], ['board', 'Board'], ['list', 'List'], ['timeline', 'Timeline'], ['log', 'Work log'], ['mom', 'Meetings']].map(([v, l]) => `<button data-pv="${v}" class="${view === v ? 'on' : ''}">${l}</button>`).join('')}</div>
     ${view !== 'overview' ? `<div class="toolbar"><div class="field" style="min-width:200px"><label for="pv-who">Assignee</label><select id="pv-who"><option value="">Everyone</option>${st.people.map(p => `<option value="${p.id}" ${who === p.id ? 'selected' : ''}>${esc(p.full_name || p.email)}</option>`).join('')}</select></div></div>` : ''}
     ${view === 'overview' ? overview()
     : view === 'timeline' ? timeline()
     : view === 'log' ? worklog()
+    : view === 'mom' ? '<div id="pv-mom"><div class="loading">Loading…</div></div>'
     : view === 'board' ? `<div class="board">${Object.entries(TSTATUS).map(([s, label]) => { const ts = shown.filter(t => t.status === s);
         return `<div class="col" data-col="${s}"><div class="col-h"><span class="dot" style="background:${TCOLOR[s]}"></span>${label} <span class="n">${ts.length}</span><button class="btn sm" data-add="${s}" aria-label="Add task to ${label}">${icon('plus')}</button></div>${ts.map(tcard).join('')}</div>`; }).join('')}</div>
       <p class="muted" style="font-size:13px">Drag cards between columns to change status, or click a card to open it.</p>`
@@ -2736,6 +2770,7 @@ VIEWS.project = async (el, id) => {
       </tbody></table></div></div>`}`;
 
   $('#pv-edit') && ($('#pv-edit').onclick = () => openProject(pr));
+  if (view === 'mom' && $('#pv-mom')) minutesList($('#pv-mom'), { projectId: id });
   $('#pv-report') && ($('#pv-report').onclick = () => openEffortReport({ title: pr.name, clientName: pr.client || 'Internal', projects: [pr] }));
   $('#pv-live') && ($('#pv-live').onclick = () => markLive(pr));
   $$('[data-snote]', el).forEach(b => b.onclick = () => openSessionNote([...logs, ...meetLogs].find(l => l.id === b.dataset.snote)));
@@ -2744,6 +2779,7 @@ VIEWS.project = async (el, id) => {
   $('#pv-over') && ($('#pv-over').onclick = () => taskListModal('Overdue tasks', tasks.filter(t => t.status !== 'done' && t.due_date && t.due_date < today)));
   $('#pv-add').onclick = () => openTask(null, { projectId: id });
   $('#pv-move') && ($('#pv-move').onclick = () => openMoveTasks(pr, tasks));
+  $('#pv-merge') && ($('#pv-merge').onclick = () => openMerge('project', pr));
   $$('[data-add]', el).forEach(b => b.onclick = () => openTask(null, { projectId: id, status: b.dataset.add }));
   $$('[data-pv]', el).forEach(b => b.onclick = () => { S.projView = b.dataset.pv; route(); });
   $('#pv-who') && ($('#pv-who').onchange = e => { S.projWho = e.target.value; route(); });
@@ -2810,13 +2846,213 @@ async function loadEodInfo(reports) {
   }
   return out;
 }
-/* ---------- EOD by email, sent by hand from the person's own Gmail ---------- */
-function eodRecipients() {
-  const list = (S.settings.eod_recipients || '').split(/[,;\s]+/).filter(x => /@/.test(x));
-  const mgr = S.me.manager_id ? profileOf(S.me.manager_id).email : '';
-  if (mgr && !list.some(x => x.toLowerCase() === mgr.toLowerCase())) list.push(mgr);
-  return list.filter(x => x.toLowerCase() !== (S.me.email || '').toLowerCase());
+/* ---------- Email helper: copy the formatted message, open a Gmail draft in a new tab, the person pastes and sends ---------- */
+const emailList = s => [...new Set(String(s || '').split(/[,;\s]+/).map(x => x.trim()).filter(x => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(x)).map(x => x.toLowerCase()))];
+function gmailURL({ to = [], cc = [], subject = '', body = '' }) {
+  const p = new URLSearchParams({ view: 'cm', fs: '1' });
+  if (to.length) p.set('to', to.join(',')); if (cc.length) p.set('cc', cc.join(',')); if (subject) p.set('su', subject); if (body) p.set('body', body);
+  return 'https://mail.google.com/mail/?' + p.toString();
 }
+async function copyRich(html, text) {   // never shows an error: tries every way the browser allows
+  try { if (navigator.clipboard && window.isSecureContext && window.ClipboardItem && html) { await navigator.clipboard.write([new ClipboardItem({ 'text/html': new Blob([html], { type: 'text/html' }), 'text/plain': new Blob([text || ''], { type: 'text/plain' }) })]); return true; } } catch { }
+  try { if (navigator.clipboard && window.isSecureContext && !html) { await navigator.clipboard.writeText(text || ''); return true; } } catch { }
+  try {
+    const box = document.createElement('div'); box.contentEditable = 'true'; box.style.cssText = 'position:fixed;left:-9999px;top:0;white-space:pre-wrap';
+    if (html) box.innerHTML = html; else box.textContent = text || '';
+    document.body.appendChild(box); const rg = document.createRange(); rg.selectNodeContents(box); const sel = getSelection(); sel.removeAllRanges(); sel.addRange(rg);
+    const ok = document.execCommand('copy'); sel.removeAllRanges(); box.remove(); return ok;
+  } catch { return false; }
+}
+// two separate steps: "copy" copies the formatted table, "gmail" opens a Gmail draft (To, CC, subject filled in) to paste it into
+async function mailOut(how, m) {
+  if (how === 'gmail') { window.open(gmailURL(m), '_blank', 'noopener'); return; }
+  const ok = await copyRich(m.html, m.text);
+  toast(ok ? 'Copied. Now press Open Gmail, click in the message and paste (Ctrl+V, or ⌘V on Mac).' : 'Select the text in the preview and copy it, then press Open Gmail.');
+}
+const mailButtons = (attr, primary = true) => `<button class="btn ${primary ? 'primary' : ''} ro-ok" data-${attr}="copy">Copy table</button><button class="btn ro-ok" data-${attr}="gmail">${icon('mail')}Open Gmail</button>`;
+// lines of text or a rich list → separate points
+function toPoints(v) {
+  const s = String(v || '');
+  if (/<li[\s>]/i.test(s)) { const d = document.createElement('div'); d.innerHTML = s; const li = [...d.querySelectorAll('li')].map(x => x.textContent.trim()).filter(Boolean); if (li.length) return li; }
+  return richPlain(s).split('\n').map(x => x.replace(/^\s*(?:[-*•◦]|\d+[.)])\s*/, '').trim()).filter(Boolean);
+}
+const ptsText = (arr, numbered = true) => arr.length ? arr.map((x, i) => `${numbered ? `${i + 1}.` : '-'} ${x}`).join('\n') : '-';
+const ptsHTML = (arr, numbered = true) => arr.length ? `<${numbered ? 'ol' : 'ul'} style="margin:4px 0 0;padding-left:22px">${arr.map(x => `<li style="margin:2px 0">${esc(x)}</li>`).join('')}</${numbered ? 'ol' : 'ul'}>` : '<div>-</div>';
+
+/* ======================================================================
+   MINUTES OF MEETING (client and internal), kept in the Hub
+   ====================================================================== */
+const MEETING_RX = /call|meeting|meet|discussion|review|demo|sync|standup|catch.?up/i;
+const momMissing = e => /meeting_minutes|schema cache|does not exist/i.test(e?.message || '');
+const momOwner = a => a.owner_id ? nameOf(a.owner_id) : (a.owner_name || '');
+function momLines(m) {
+  const P = s => toPoints(s);
+  const actions = (m.actions || []).filter(a => (a.text || '').trim()).map(a => `${a.text.trim()}${momOwner(a) ? ` - ${momOwner(a)}` : ''}${a.due ? ` - ${fmtDate(a.due)}` : ''}`);
+  const team = (m.team_ids || []).map(id => nameOf(id));
+  const clientName = (S.clients || []).find(c => c.id === m.client_id)?.name || S.projects.find(p => p.id === m.project_id)?.client || '';
+  return { discussed: P(m.discussed), decisions: P(m.decisions), actions, next: P(m.next_steps), risks: P(m.risks), notes: P(m.internal_notes), team, clientName,
+    date: fmtDate(m.meeting_date), clientPeople: (m.client_people || '').trim() };
+}
+function momClientEmail(m) {
+  const L = momLines(m), subject = `Minutes of meeting - ${L.clientName || m.topic} - ${L.date}`;
+  const attendees = [L.clientPeople, L.team.join(', ')].filter(Boolean).join(', ');
+  const text = [`Date: ${L.date}`, `Attendees: ${attendees || '-'}`, '', 'Discussed', ptsText(L.discussed, false), '', 'Decisions', ptsText(L.decisions, false), '', 'Action items', ptsText(L.actions, false), '', 'Next steps / next call', ptsText(L.next, false), '', 'Please let me know if anything is missed or needs correction.'].join('\n');
+  const H = (t, arr) => `<p style="margin:12px 0 0"><b>${t}</b></p>${ptsHTML(arr, false)}`;
+  const html = `<div style="font-family:Arial,sans-serif;font-size:14px;color:#1B2430"><p style="margin:0"><b>Date:</b> ${esc(L.date)}<br><b>Attendees:</b> ${esc(attendees || '-')}</p>
+    ${H('Discussed', L.discussed)}${H('Decisions', L.decisions)}${actionsTable(m, false) || H('Action items', [])}${H('Next steps / next call', L.next)}
+    <p style="margin:14px 0 0">Please let me know if anything is missed or needs correction.</p></div>`;
+  return { subject, text, html, to: emailList(m.client_emails), cc: emailList(S.settings.mom_cc) };
+}
+function momInternalEmail(m) {
+  const L = momLines(m), subject = `Internal MoM - ${[L.clientName, m.topic].filter(Boolean).join(' / ')} - ${L.date}`;
+  const text = [`Call: ${m.topic} - ${L.clientName || 'Internal'}`, `Date: ${L.date}`, `Attendees: ${[L.team.join(', '), L.clientPeople].filter(Boolean).join(', ') || '-'}`, '',
+    ...(m.kind === 'client' && L.discussed.length ? ['Discussed', ptsText(L.discussed, false), ''] : []),
+    'Decisions', ptsText(L.decisions, false), '', 'Actions', ptsText(L.actions, false), '', 'Open risks', ptsText(L.risks, false), '', 'Internal notes', ptsText(L.notes, false)].join('\n');
+  const H = (t, arr) => `<p style="margin:12px 0 0"><b>${t}</b></p>${ptsHTML(arr, false)}`;
+  const html = `<div style="font-family:Arial,sans-serif;font-size:14px;color:#1B2430"><p style="margin:0"><b>Call:</b> ${esc(m.topic)} - ${esc(L.clientName || 'Internal')}<br><b>Date:</b> ${esc(L.date)}<br><b>Attendees:</b> ${esc([L.team.join(', '), L.clientPeople].filter(Boolean).join(', ') || '-')}</p>
+    ${m.kind === 'client' && L.discussed.length ? H('Discussed', L.discussed) : ''}${H('Decisions', L.decisions)}${actionsTable(m, true) || H('Actions', [])}${H('Open risks', L.risks)}${H('Internal notes', L.notes)}</div>`;
+  const team = (m.team_ids || []).map(id => profileOf(id).email).filter(Boolean);
+  return { subject, text, html, to: emailList([S.settings.mom_cc, ...team].join(',')).filter(x => x !== (S.me.email || '').toLowerCase()), cc: [] };
+}
+function actionsTable(m, internal) {
+  const rows = (m.actions || []).filter(a => (a.text || '').trim());
+  if (!rows.length) return '';
+  const td = 'border:1px solid #D5DBE3;padding:6px 10px;font-size:13px;vertical-align:top', th = td + ';background:#131C3F;color:#fff;text-align:left';
+  return `<p style="margin:12px 0 4px"><b>${internal ? 'Actions' : 'Action items'}</b></p><table style="border-collapse:collapse"><tr><th style="${th}">Action</th><th style="${th}">Owner</th><th style="${th}">Due</th></tr>${rows.map(a => `<tr><td style="${td}">${esc(a.text.trim())}</td><td style="${td}">${esc(momOwner(a) || '-')}</td><td style="${td};white-space:nowrap">${a.due ? esc(fmtDate(a.due)) : '-'}</td></tr>`).join('')}</table>`;
+}
+
+async function openMinutesForLog(logId) {
+  const have = await q(sb.from('meeting_minutes').select('*').eq('log_id', logId).maybeSingle()).catch(() => null);
+  if (have) return openMinutes(have);
+  const l = await q(sb.from('time_logs').select('*').eq('id', logId).maybeSingle()).catch(() => null);
+  if (l) openMinutes({ topic: l.activity || '', project_id: l.project_id, meeting_date: istDate(new Date(l.started_at)), log_id: l.id });
+}
+async function openMinutes(init = {}) {
+  await loadClients();
+  if (!S.projects?.length) S.projects = await q(sb.from('projects').select('*').order('name')).catch(() => []);
+  const m = init.id ? JSON.parse(JSON.stringify(init)) : {
+    kind: /client/i.test(init.topic || '') ? 'client' : 'internal', topic: init.topic || '', project_id: init.project_id || null, meeting_date: init.meeting_date || istDate(),
+    team_ids: [S.me.id], client_people: '', client_emails: '', recording_summary: '', discussed: '', decisions: '', actions: [], next_steps: '', risks: '', internal_notes: '', log_id: init.log_id || null };
+  if (!m.client_emails && m.project_id) { const pr = S.projects.find(p => p.id === m.project_id), c = S.clients.find(x => x.id === pr?.client_id); if (c?.email && m.kind === 'client') m.client_emails = c.email; }
+  const team = S.profiles.filter(p => p.is_active);
+  const ownerOpts = sel => `<option value="">Owner…</option><optgroup label="Sharvii">${team.map(p => `<option value="u:${p.id}" ${sel === 'u:' + p.id ? 'selected' : ''}>${esc(p.full_name || p.email)}</option>`).join('')}</optgroup><option value="client" ${sel === 'client' ? 'selected' : ''}>Client</option>`;
+  const actRow = (a, i) => `<div class="mom-act" data-ai="${i}"><input type="text" data-ak="text" value="${esc(a.text || '')}" placeholder="What needs to be done"><select data-ak="owner" data-nosearch>${ownerOpts(a.owner_id ? 'u:' + a.owner_id : a.owner_name === 'Client' ? 'client' : '')}</select><input type="date" data-ak="due" value="${esc(a.due || '')}">
+      ${a.task_id ? '<span class="pill ok" title="Already a Hub task">Task ✓</span>' : `<label class="check" title="Create a Hub task for this person, in this project"><input type="checkbox" data-ak="mk" ${a.mk ? 'checked' : ''}> Hub task</label>`}<button class="x-btn" type="button" data-arm="${i}" aria-label="Remove action">${icon('trash')}</button></div>`;
+  openModal({ title: init.id ? `Minutes: ${m.topic}` : 'Minutes of meeting', wide: true,
+    body: `<div class="form-grid">
+        <div class="field full"><label>Meeting type</label><div class="seg" style="align-self:flex-start"><button type="button" data-mk="client">Client meeting</button><button type="button" data-mk="internal">Internal meeting</button></div>
+          <span class="hint" id="mm-kindhint"></span></div>
+        <div class="field"><label for="mm-topic">Topic</label><input id="mm-topic" type="text" value="${esc(m.topic)}" placeholder="e.g. Website review"></div>
+        <div class="field"><label for="mm-date">Date</label><input id="mm-date" type="date" value="${esc(m.meeting_date)}" max="${istDate()}"></div>
+        <div class="field full"><label for="mm-proj">Project</label><select id="mm-proj"><option value="">No project (internal)</option>${S.projects.filter(p => p.status !== 'completed' || p.id === m.project_id).map(p => `<option value="${p.id}" ${p.id === m.project_id ? 'selected' : ''}>${esc(p.name)}${p.client ? ` · ${esc(p.client)}` : ''}</option>`).join('')}</select></div>
+        <div class="field full"><label>Sharvii attendees</label><div class="chips-pick">${team.map(p => `<label class="chip-ck"><input type="checkbox" data-tm="${p.id}" ${m.team_ids.includes(p.id) ? 'checked' : ''}><span>${esc(p.full_name || p.email)}</span></label>`).join('')}</div></div>
+        <div class="field c-only"><label for="mm-cpeople">Client attendees</label><input id="mm-cpeople" type="text" value="${esc(m.client_people || '')}" placeholder="e.g. Ramesh (YFS), Priya (YFS)"></div>
+        <div class="field c-only"><label for="mm-cemails">Client emails (the minutes go to)</label><input id="mm-cemails" type="text" value="${esc(m.client_emails || '')}" placeholder="name@client.org, other@client.org"></div>
+        <div class="field full"><details ${m.recording_summary ? 'open' : ''}><summary class="task-sub" style="cursor:pointer;font-weight:600">Paste the summary from the meeting recording (optional)</summary>
+          <textarea id="mm-rec" rows="5" style="margin-top:8px" placeholder="Paste the recorder's summary here, then press the button to turn it into points.">${esc(m.recording_summary || '')}</textarea>
+          <button class="btn sm" type="button" id="mm-userec" style="margin-top:6px">Use as “${m.kind === 'client' ? 'Discussed' : 'Decisions'}” points</button></details></div>
+        <div class="field full c-only"><label for="mm-disc">Discussed <span class="task-sub" style="font-weight:400">one point per line</span></label><textarea id="mm-disc" rows="4">${esc(m.discussed || '')}</textarea></div>
+        <div class="field full"><label for="mm-dec">Decisions <span class="task-sub" style="font-weight:400">what was agreed, one per line</span></label><textarea id="mm-dec" rows="3">${esc(m.decisions || '')}</textarea></div>
+        <div class="field full"><label>Action items</label><div id="mm-acts"></div><button class="btn sm" type="button" id="mm-addact" style="margin-top:6px">${icon('plus')}Add action</button>
+          <span class="hint">Tick “Hub task” to create a task for that person with the due date, in this project.</span></div>
+        <div class="field full c-only"><label for="mm-next">Next steps / next call</label><textarea id="mm-next" rows="2">${esc(m.next_steps || '')}</textarea></div>
+        <div class="field full"><label for="mm-risk">Open risks <span class="task-sub" style="font-weight:400">internal only · scope, price, dependencies, client concerns. Write “None” only if there truly is none.</span></label><textarea id="mm-risk" rows="2">${esc(m.risks || '')}</textarea></div>
+        <div class="field full"><label for="mm-notes">Internal notes <span class="task-sub" style="font-weight:400">internal only · never sent to the client</span></label><textarea id="mm-notes" rows="2">${esc(m.internal_notes || '')}</textarea></div>
+      </div>`,
+    footer: `${init.id ? '<button class="btn danger" id="mm-del" style="margin-right:auto">Delete</button>' : ''}<button class="btn" data-close>${init.id ? 'Close' : 'Not now'}</button><button class="btn primary" id="mm-save">Save and send</button>`,
+    onMount: (root, close) => {
+      $('[data-close]', root).onclick = close;
+      const paintKind = () => { $$('[data-mk]', root).forEach(b => b.classList.toggle('on', b.dataset.mk === m.kind)); $$('.c-only', root).forEach(x => x.hidden = m.kind !== 'client');
+        $('#mm-kindhint', root).textContent = m.kind === 'client' ? 'You will send two emails: the client minutes (to the client, Mounika and Umesh sir in copy) and the internal minutes (to Mounika, Umesh sir and the team).' : 'You will send the internal minutes to Mounika, Umesh sir and the team members who attended.';
+        $('#mm-userec', root).textContent = `Use as “${m.kind === 'client' ? 'Discussed' : 'Decisions'}” points`; };
+      $$('[data-mk]', root).forEach(b => b.onclick = () => { m.kind = b.dataset.mk; paintKind(); });
+      const readActs = () => { m.actions = $$('.mom-act', root).map(r => { const i = +r.dataset.ai, old = m.actions[i] || {}, own = $('[data-ak="owner"]', r).value;
+        return { text: $('[data-ak="text"]', r).value, owner_id: own.startsWith('u:') ? own.slice(2) : null, owner_name: own === 'client' ? 'Client' : null, due: $('[data-ak="due"]', r).value || null, task_id: old.task_id || null, mk: $('[data-ak="mk"]', r)?.checked || false }; }); };
+      const paintActs = () => { $('#mm-acts', root).innerHTML = m.actions.map(actRow).join('') || '<div class="task-sub">No action items yet.</div>';
+        $$('[data-arm]', root).forEach(b => b.onclick = () => { readActs(); m.actions.splice(+b.dataset.arm, 1); paintActs(); });
+        $$('.mom-act', root).forEach(r => { const sel = $('[data-ak="owner"]', r), lab = $('[data-ak="mk"]', r)?.closest('label'); const sync = () => { if (lab) lab.style.visibility = sel.value.startsWith('u:') ? '' : 'hidden'; }; sel.addEventListener('change', sync); sync(); }); };
+      $('#mm-addact', root).onclick = () => { readActs(); m.actions.push({ text: '', owner_id: null, due: null, mk: true }); paintActs(); setTimeout(() => $$('.mom-act input[data-ak="text"]', root).pop()?.focus(), 30); };
+      $('#mm-userec', root).onclick = () => { const pts = toPoints($('#mm-rec', root).value); if (!pts.length) return toast('Paste the summary first');
+        const t = $(m.kind === 'client' ? '#mm-disc' : '#mm-dec', root); t.value = [t.value.trim(), ...pts].filter(Boolean).join('\n'); toast('Added as points. Edit them as needed.'); };
+      $('#mm-proj', root).onchange = e => { const pr = S.projects.find(p => p.id === e.target.value), c = S.clients.find(x => x.id === pr?.client_id); if (c?.email && !$('#mm-cemails', root).value.trim()) $('#mm-cemails', root).value = c.email; };
+      $('#mm-del', root) && ($('#mm-del', root).onclick = async () => { if (!confirm('Delete these minutes? They can be restored from the Recycle bin.')) return; try { await q(sb.from('meeting_minutes').delete().eq('id', m.id)); close(); toast('Minutes deleted'); route(); } catch (e) { toast(e.message, 'bad'); } });
+      $('#mm-save', root).onclick = async () => {
+        readActs();
+        const v = id => $(id, root).value.trim(), pid = v('#mm-proj') || null, pr = S.projects.find(p => p.id === pid);
+        const row = { kind: m.kind, topic: v('#mm-topic'), meeting_date: v('#mm-date') || istDate(), project_id: pid, client_id: pr?.client_id || null, log_id: m.log_id || null,
+          team_ids: $$('[data-tm]', root).filter(c => c.checked).map(c => c.dataset.tm), client_people: m.kind === 'client' ? v('#mm-cpeople') || null : null, client_emails: m.kind === 'client' ? v('#mm-cemails') || null : null,
+          recording_summary: v('#mm-rec') || null, discussed: m.kind === 'client' ? v('#mm-disc') || null : null, decisions: v('#mm-dec') || null,
+          next_steps: m.kind === 'client' ? v('#mm-next') || null : null, risks: v('#mm-risk') || null, internal_notes: v('#mm-notes') || null };
+        if (!row.topic) return toast('Add the topic of the meeting', 'bad');
+        if (!row.decisions && !(row.discussed || '').trim()) return toast(m.kind === 'client' ? 'Add what was discussed or decided' : 'Add what was decided', 'bad');
+        if (!row.risks) return toast('Add the open risks, or write “None”', 'bad');
+        if (m.kind === 'client' && !emailList(row.client_emails).length) return toast('Add at least one client email, so the client gets the minutes', 'bad');
+        const b = $('#mm-save', root); b.disabled = true; b.textContent = 'Saving…';
+        try {
+          // action items ticked as Hub tasks become tasks for that person
+          const acts = m.actions.filter(a => (a.text || '').trim());
+          for (const a of acts) {
+            if (a.mk && !a.task_id && a.owner_id) {
+              const t = await q(sb.from('tasks').insert({ title: a.text.trim().slice(0, 200), assigned_to: a.owner_id, created_by: S.me.id, project_id: pid, project: pr?.name || null, due_date: a.due || null, start_date: istDate(), priority: 'medium', status: 'todo', sop_needed: false,
+                description: `From ${m.kind === 'client' ? 'client' : 'internal'} meeting “${row.topic}” on ${fmtDate(row.meeting_date)}.` }).select('id').single()).catch(() => null);
+              if (t) a.task_id = t.id;
+            }
+          }
+          row.actions = acts.map(({ mk, ...a }) => ({ ...a, text: a.text.trim() }));
+          const saved = m.id ? await q(sb.from('meeting_minutes').update(row).eq('id', m.id).select().single()) : await q(sb.from('meeting_minutes').insert(row).select().single());
+          const made = acts.filter(a => a.mk && a.task_id).length;
+          close(); toast(`Minutes saved${made ? `, ${made} Hub task${made === 1 ? '' : 's'} created` : ''}`); sendMinutes(saved);
+        } catch (e) { toast(momMissing(e) ? 'Ask an admin to run update_v26.sql in Supabase first' : e.message, 'bad'); b.disabled = false; b.textContent = 'Save and send'; }
+      };
+      paintKind(); paintActs();
+    } });
+}
+function sendMinutes(m) {
+  const box = (key, title, who, sentAt, E) => `<div class="card" style="margin-bottom:14px"><div class="card-b">
+      <div style="display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;align-items:baseline"><b>${title}</b>${sentAt ? `<span class="pill ok">Sent ${fmtShort(istDate(new Date(sentAt)))}</span>` : ''}</div>
+      <div class="task-sub" style="margin:4px 0 10px">${who}<br>Subject: ${esc(E.subject)}</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">${mailButtons('mm-' + key, !sentAt)}</div></div></div>`;
+  const C = m.kind === 'client' ? momClientEmail(m) : null, I = momInternalEmail(m);
+  openModal({ title: `Send minutes: ${m.topic}`, wide: true, editable: true,
+    body: `<p style="margin-top:0">For each email: press <b>Copy table</b>, then <b>Open Gmail</b>. Gmail opens with the addresses and subject filled in: click in the message, paste (<b>Ctrl+V</b>, or ⌘V on Mac) and Send.</p>
+      ${C ? box('c', '1. Client minutes', `To ${esc(C.to.join(', ') || 'the client')}${C.cc.length ? `, CC ${esc(C.cc.join(', '))}` : ''}`, m.sent_client_at, C) : ''}
+      ${box('i', `${C ? '2. ' : ''}Internal minutes`, `To ${esc(I.to.join(', ') || '—')}`, m.sent_internal_at, I)}
+      <details><summary class="task-sub" style="cursor:pointer">Preview</summary><div style="border:1px solid var(--line);border-radius:8px;padding:14px;margin-top:8px;background:#fff">${C ? C.html + '<hr style="margin:16px 0">' : ''}${I.html}</div></details>`,
+    footer: '<button class="btn" data-close>Done</button>',
+    onMount: (root, close) => {
+      $('[data-close]', root).onclick = () => { close(); route(); };
+      const bind = (key, E, col) => $$(`[data-mm-${key}]`, root).forEach(b => b.onclick = async () => { const how = b.getAttribute(`data-mm-${key}`); await mailOut(how, E);
+        if (how === 'gmail') { try { await q(sb.from('meeting_minutes').update({ [col]: new Date().toISOString() }).eq('id', m.id)); } catch { } } });
+      if (C) bind('c', C, 'sent_client_at'); bind('i', I, 'sent_internal_at');
+    } });
+}
+// list of minutes (EOD page tab and project page tab)
+async function minutesList(el, { projectId = null } = {}) {
+  let rows;
+  try { let qb = sb.from('meeting_minutes').select('*').order('meeting_date', { ascending: false }).order('created_at', { ascending: false }).limit(200); if (projectId) qb = qb.eq('project_id', projectId); rows = await q(qb); }
+  catch (e) { el.innerHTML = momMissing(e) ? '<div class="card empty">Minutes of meeting are not switched on yet. An admin needs to run <b>update_v26.sql</b> in Supabase.</div>' : `<div class="card empty">${esc(e.message)}</div>`; return; }
+  await loadClients();
+  el.innerHTML = `<div class="toolbar"><div class="task-sub" style="flex:1">${rows.length} meeting${rows.length === 1 ? '' : 's'}. After every call, add the minutes and send them within 10 minutes.</div>${isObs() ? '' : `<button class="btn primary" id="mm-new">${icon('plus')}New minutes</button>`}</div>
+    <div class="card"><div class="table-wrap"><table><thead><tr><th>Date</th><th>Meeting</th><th>Type</th><th>Project</th><th>Actions</th><th>Sent</th><th></th></tr></thead><tbody>
+    ${rows.map(m => { const pr = S.projects.find(p => p.id === m.project_id), open = (m.actions || []).length, need = m.kind === 'client' ? [m.sent_client_at, m.sent_internal_at] : [m.sent_internal_at];
+      return `<tr data-mm="${m.id}" style="cursor:pointer"><td class="num">${fmtShort(m.meeting_date)}</td><td><b>${esc(m.topic)}</b><div class="task-sub">${esc((m.team_ids || []).map(nameOf).join(', '))}</div></td><td><span class="pill ${m.kind === 'client' ? 'info' : 'muted'}">${m.kind === 'client' ? 'Client' : 'Internal'}</span></td>
+        <td>${esc(pr?.name || '—')}</td><td class="num">${open || '—'}</td><td>${need.every(Boolean) ? '<span class="pill ok">Sent</span>' : '<span class="pill warn">Not sent</span>'}</td><td style="text-align:right"><button class="btn sm ro-ok" data-mmsend="${m.id}">${icon('mail')}Send</button></td></tr>`; }).join('') || '<tr><td colspan="7" class="empty">No minutes yet.</td></tr>'}
+    </tbody></table></div></div>`;
+  $('#mm-new', el) && ($('#mm-new', el).onclick = () => openMinutes({ project_id: projectId }));
+  $$('[data-mm]', el).forEach(tr => tr.onclick = e => { if (e.target.closest('button')) return; openMinutes(rows.find(r => r.id === tr.dataset.mm)); });
+  $$('[data-mmsend]', el).forEach(b => b.onclick = e => { e.stopPropagation(); sendMinutes(rows.find(r => r.id === b.dataset.mmsend)); });
+}
+
+/* ---------- EOD by email, sent by hand: Copy table, then Open Gmail ---------- */
+function eodAddresses() {
+  const me = (S.me.email || '').toLowerCase(), to = emailList(S.settings.eod_recipients).filter(x => x !== me);
+  const cc = emailList(S.settings.eod_cc).filter(x => x !== me && !to.includes(x));
+  const mgr = S.me.manager_id ? (profileOf(S.me.manager_id).email || '').toLowerCase() : '';
+  if (mgr && mgr !== me && !to.includes(mgr) && !cc.includes(mgr)) cc.push(mgr);
+  if (!to.length && cc.length) to.push(cc.shift());   // e.g. Mounika's own report: the first CC becomes To
+  return { to, cc };
+}
+const eodRecipients = () => { const a = eodAddresses(); return [...a.to, ...a.cc]; };
 // what was done in each timer session that day, plus check-in and check-out
 async function eodExtras(r) {
   const f = `${r.report_date}T00:00:00+05:30`, t = `${r.report_date}T23:59:59+05:30`;
@@ -2835,11 +3071,11 @@ function eodParts(r, X = {}) {
   const who = profileOf(r.employee_id).full_name || S.me.full_name || S.me.email;
   const dateTxt = `${dayName(r.report_date)}, ${fmtDate(r.report_date)}`;
   const att = X.att ? `In ${X.att.check_in ? fmtTime(X.att.check_in) : '—'}, out ${X.att.check_out ? fmtTime(X.att.check_out) : 'not yet'}` : '';
-  return { items, tasks, meets, tM, mM, byProj, done, who, dateTxt, att };
+  return { items, tasks, meets, tM, mM, byProj, done, who, dateTxt, att, plan: toPoints(r.tomorrow), blockers: toPoints(r.blockers) };
 }
 function eodEmailText(r, X) {
   const P = eodParts(r, X), L = [];
-  L.push(`EOD REPORT`, `Name: ${P.who}`, `Date: ${P.dateTxt}`);
+  L.push('EOD REPORT', `Name: ${P.who}`, `Date: ${P.dateTxt}`);
   if (P.att) L.push(`Attendance: ${P.att}`);
   L.push(`Time logged: ${hm(P.tM + P.mM)} (tasks ${hm(P.tM)}, meetings and calls ${hm(P.mM)})`, '');
   if (Object.keys(P.byProj).length) { L.push('TIME BY PROJECT'); Object.entries(P.byProj).sort((a, b) => b[1] - a[1]).forEach(([k, m]) => L.push(`- ${k}: ${hm(m)}`)); L.push(''); }
@@ -2848,10 +3084,9 @@ function eodEmailText(r, X) {
   else L.push('- None');
   L.push('');
   if (P.meets.length) { L.push(`MEETINGS AND CALLS (${P.meets.length})`); P.meets.forEach((t, i) => L.push(`${i + 1}. ${t.title}${t.project ? ` [${t.project}]` : ''}: ${hm(t.minutes || 0)}${t.description ? ` (${richPlain(t.description).split('\n')[0].slice(0, 120)})` : ''}`)); L.push(''); }
-  L.push('SUMMARY', richPlain(r.summary || '') || '-', '', 'BLOCKERS / HELP NEEDED', richPlain(r.blockers || '') || 'None', '', 'PLAN FOR TOMORROW', richPlain(r.tomorrow || '') || '-');
+  L.push('SUMMARY', richPlain(r.summary || '') || '-', '', 'BLOCKERS / HELP NEEDED', P.blockers.length ? ptsText(P.blockers) : 'None', '', 'PLAN FOR TOMORROW', ptsText(P.plan));
   return L.join('\n');
 }
-// the same report as a formatted table, for pasting into an email
 function eodEmailHTML(r, X) {
   const P = eodParts(r, X), td = 'border:1px solid #D5DBE3;padding:6px 10px;vertical-align:top;font-size:13px', th = td + ';background:#131C3F;color:#fff;text-align:left;font-weight:bold';
   const para = s => esc(richPlain(s || '')).replace(/\n/g, '<br>');
@@ -2861,42 +3096,23 @@ function eodEmailHTML(r, X) {
     <p style="margin:0 0 12px"><b>Time logged: ${hm(P.tM + P.mM)}</b> (tasks ${hm(P.tM)}, meetings and calls ${hm(P.mM)})${Object.keys(P.byProj).length ? `<br>By project: ${Object.entries(P.byProj).sort((a, b) => b[1] - a[1]).map(([k, m]) => `${esc(k)} ${hm(m)}`).join(' · ')}` : ''}</p>
     ${P.items.length ? `<table style="border-collapse:collapse;margin-bottom:14px"><tr><th style="${th}">Project</th><th style="${th}">Task / meeting</th><th style="${th}">Status</th><th style="${th}">Time</th><th style="${th}">What was done</th></tr>${rows}<tr><td style="${td}" colspan="3"><b>Total</b></td><td style="${td};text-align:right"><b>${hm(P.tM + P.mM)}</b></td><td style="${td}"></td></tr></table>` : '<p>No tasks logged.</p>'}
     <p style="margin:0 0 10px"><b>Summary</b><br>${para(r.summary) || '-'}</p>
-    <p style="margin:0 0 10px"><b>Blockers / help needed</b><br>${para(r.blockers) || 'None'}</p>
-    <p style="margin:0"><b>Plan for tomorrow</b><br>${para(r.tomorrow) || '-'}</p></div>`;
+    <p style="margin:0"><b>Blockers / help needed</b></p>${P.blockers.length ? ptsHTML(P.blockers) : '<div style="margin-bottom:10px">None</div>'}
+    <p style="margin:10px 0 0"><b>Plan for tomorrow</b></p>${ptsHTML(P.plan)}</div>`;
 }
 function eodMailCard(r) {
-  const to = eodRecipients(), sent = !!r.emailed_at;
+  const A = eodAddresses(), sent = !!r.emailed_at;
   return `<div class="card eod-mail ${sent ? 'sent' : ''}" style="margin-bottom:20px"><div class="card-b" style="display:flex;gap:16px;align-items:center;flex-wrap:wrap">
     <div style="font-size:28px">${sent ? '✅' : '✉️'}</div>
-    <div style="flex:1;min-width:240px"><b>${sent ? `Emailed at ${fmtTime(r.emailed_at)}` : 'Last step: email your report'}</b>
-      <div class="task-sub">${sent ? 'You can send it again if you changed something.' : `<b>Copy as table</b>, then paste into a new email${to.length ? ` to ${esc(to.join(', '))}` : ''}. Or <b>Open in Gmail</b> for a ready-written plain email.`}</div></div>
-    <div style="display:flex;gap:8px;flex-wrap:wrap">
-      <button class="btn ${sent ? '' : 'primary'}" data-eodmail="copy">Copy as table</button>
-      <button class="btn" data-eodmail="gmail">${icon('mail')}Open in Gmail</button>
-      <button class="btn" data-eodmail="text">Copy as text</button>
-    </div></div></div>`;
+    <div style="flex:1;min-width:240px"><b>${sent ? `Gmail opened at ${fmtTime(r.emailed_at)}` : 'Last step: email your report'}</b>
+      <div class="task-sub">1. Press <b>Copy table</b>. 2. Press <b>Open Gmail</b>${A.to.length ? ` (to ${esc(A.to.join(', '))}${A.cc.length ? `, CC ${esc(A.cc.join(', '))}` : ''})` : ''}. 3. Paste in the message and Send.</div></div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap">${mailButtons('eodmail', !sent)}</div></div></div>`;
 }
 function bindEodMail(root, r) {
   let X = null; eodExtras(r).then(x => X = x).catch(() => { });   // fetched now so the buttons respond instantly
-  const subject = () => `EOD – ${eodParts(r).who} – ${fmtDate(r.report_date)}`;
-  const mark = async () => { try { await q(sb.from('eod_reports').update({ emailed_at: new Date().toISOString(), email_error: null }).eq('id', r.id)); r.emailed_at = new Date().toISOString(); } catch { } };
+  const msg = () => ({ ...eodAddresses(), subject: `EOD – ${eodParts(r).who} – ${fmtDate(r.report_date)}`, html: eodEmailHTML(r, X), text: eodEmailText(r, X) });
   $$('[data-eodmail]', root).forEach(b => b.onclick = async () => {
-    const how = b.dataset.eodmail, to = eodRecipients().join(','), text = eodEmailText(r, X);
-    if (how === 'gmail') { window.open(`https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(to)}&su=${encodeURIComponent(subject())}&body=${encodeURIComponent(text)}`, '_blank', 'noopener'); await mark(); setTimeout(() => { if (location.hash.startsWith('#/eod')) route(); }, 1500); return; }
-    try {
-      const html = how === 'copy' ? eodEmailHTML(r, X) : null;
-      if (navigator.clipboard && window.isSecureContext) {
-        if (html && window.ClipboardItem) await navigator.clipboard.write([new ClipboardItem({ 'text/html': new Blob([html], { type: 'text/html' }), 'text/plain': new Blob([text], { type: 'text/plain' }) })]);
-        else await navigator.clipboard.writeText(text);
-      } else {   // older browsers: copy from a hidden box
-        const box = document.createElement('div'); box.contentEditable = 'true'; box.style.cssText = 'position:fixed;left:-9999px;top:0;white-space:pre-wrap';
-        if (html) box.innerHTML = html; else box.textContent = text;
-        document.body.appendChild(box); const rg = document.createRange(); rg.selectNodeContents(box); const sel = getSelection(); sel.removeAllRanges(); sel.addRange(rg);
-        const ok = document.execCommand('copy'); sel.removeAllRanges(); box.remove(); if (!ok) throw new Error('copy');
-      }
-      await mark();
-      toast(`Copied. Paste it into a new email${to ? ` to ${to.split(',')[0]}${to.includes(',') ? '…' : ''}` : ''} with the subject “${subject()}”.`);
-    } catch { toast('Could not copy. Use Open in Gmail instead.', 'bad'); }
+    const how = b.dataset.eodmail; await mailOut(how, msg());
+    if (how === 'gmail') { try { await q(sb.from('eod_reports').update({ emailed_at: new Date().toISOString(), email_error: null }).eq('id', r.id)); r.emailed_at = new Date().toISOString(); } catch { } }
   });
 }
 function eodView(r, info = {}) {
@@ -2942,10 +3158,11 @@ VIEWS.eod = async el => {
   el.innerHTML = `<div class="tabs" role="tablist">
       ${isObs() ? '' : `<button data-et="today" class="${tab === 'today' ? 'on' : ''}">Today's report</button>
       <button data-et="mine" class="${tab === 'mine' ? 'on' : ''}">My reports</button>`}
-      ${canSeeAll() ? `<button data-et="team" class="${tab === 'team' ? 'on' : ''}">Team reports</button>` : ''}</div><div id="eod-body"><div class="loading">Loading…</div></div>`;
+      ${canSeeAll() ? `<button data-et="team" class="${tab === 'team' ? 'on' : ''}">Team reports</button>` : ''}<button data-et="mom" class="${tab === 'mom' ? 'on' : ''}">Meeting minutes</button></div><div id="eod-body"><div class="loading">Loading…</div></div>`;
   $$('[data-et]', el).forEach(b => b.onclick = () => { S.eodTab = b.dataset.et; route(); });
   const body = $('#eod-body');
 
+  if (tab === 'mom') return minutesList(body);
   if (tab === 'mine') {
     const rows = await q(sb.from('eod_reports').select('*').eq('employee_id', S.me.id).order('report_date', { ascending: false }).limit(60));
     body.innerHTML = `<div class="card"><div class="table-wrap"><table><thead><tr><th>Date</th><th>Tasks</th><th>Summary</th><th>Email</th></tr></thead><tbody>
@@ -2986,7 +3203,7 @@ VIEWS.eod = async el => {
     <div class="card"><div class="card-h"><h2>Tasks today</h2><span class="sub">Tasks you finished, timed, added or updated today are ticked. Untick anything that isn't today's work.</span></div><div class="card-b">
       ${items.length ? items.map((t, i) => `<label class="eod-task"><input type="checkbox" data-i="${i}" ${(existing ? prevIds.has(t.key) || (t.auto && t.last && t.last > existing.submitted_at) : t.auto) ? 'checked' : ''}>
           <div style="flex:1;min-width:0"><div class="task-title">${esc(t.title)}</div><div class="task-sub">${esc(t.task_id ? (t.project || 'No project') : (t.project ? `Meeting · ${t.project}` : 'Logged time'))}</div>${t.description ? `<div class="task-sub eod-clamp">${esc(richPlain(t.description))}</div>` : ''}</div>
-          ${t.task_id ? `<span class="pill" style="background:${TCOLOR[t.status]}1f;color:${TCOLOR[t.status]}">${TSTATUS[t.status]}</span>` : `<span class="pill info">Meeting / activity</span>${t.log_id && t.ended ? `<button class="btn sm" type="button" data-eodedit="${t.log_id}">Edit</button><button class="x-btn" type="button" data-eoddel="${t.log_id}" title="Remove this entry" aria-label="Remove">${icon('trash')}</button>` : ''}`}<span class="num" style="min-width:64px;text-align:right">${t.minutes ? hm(t.minutes) : '—'}</span></label>`).join('')
+          ${t.task_id ? `<span class="pill" style="background:${TCOLOR[t.status]}1f;color:${TCOLOR[t.status]}">${TSTATUS[t.status]}</span>` : `<span class="pill info">Meeting / activity</span>${t.log_id && t.ended ? `<button class="btn sm" type="button" data-eodmom="${t.log_id}" title="Write and send the minutes of this meeting">Minutes</button><button class="btn sm" type="button" data-eodedit="${t.log_id}">Edit</button><button class="x-btn" type="button" data-eoddel="${t.log_id}" title="Remove this entry" aria-label="Remove">${icon('trash')}</button>` : ''}`}<span class="num" style="min-width:64px;text-align:right">${t.minutes ? hm(t.minutes) : '—'}</span></label>`).join('')
         : '<div class="empty">No tasks tracked today. Use the timer on the Tasks page tomorrow, and it fills this in for you. For today, describe your work in the summary.</div>'}
       <div style="margin-top:12px"><button class="btn sm" type="button" id="eod-addtime">${icon('plus')}Add time for a meeting or call</button></div>
       <div class="task-sub" style="margin-top:10px">${att?.check_in ? `Checked in ${fmtTime(att.check_in)}${att.check_out ? ` · out ${fmtTime(att.check_out)}` : ''} · ${worked.toFixed(1)} h` : 'Not checked in today'}</div>
@@ -2994,7 +3211,7 @@ VIEWS.eod = async el => {
     <div class="card"><div class="card-h"><h2>${fmtDate(today)}</h2></div><div class="card-b"><div class="form-grid" style="grid-template-columns:1fr">
       <div class="field"><label>What did you get done today?</label>${richEditor('eod-sum', existing?.summary || '', 'Key work, results, meetings…', 120)}</div>
       <div class="field"><label>Blockers or help needed</label>${richEditor('eod-block', existing?.blockers || '', 'Anything stopping you? Leave empty if none.', 60)}</div>
-      <div class="field"><label>Plan for tomorrow</label>${richEditor('eod-next', existing?.tomorrow || '', '', 80)}</div>
+      <div class="field"><label>Plan for tomorrow</label>${richEditor('eod-next', existing?.tomorrow || '', 'One task per line. It is sent as a numbered list: 1, 2, 3.', 80)}</div>
       <button class="btn primary" id="eod-send" style="padding:12px">${eodEmailOn() ? 'Submit and email report' : 'Submit report'}</button>
       <div class="task-sub">${eodEmailOn() ? `Goes to ${esc((S.settings.eod_recipients || '').split(/[,;\s]+/).filter(Boolean).join(', ') || 'your managers')}${S.me.manager_id && !(S.settings.eod_recipients || '').toLowerCase().includes((profileOf(S.me.manager_id).email || '~').toLowerCase()) ? ` and ${esc(nameOf(S.me.manager_id))}` : ''}, with a copy to you. Replies come to you.` : 'Saved for your managers and project managers. You can edit it until the end of the day.'}</div>
     </div></div></div></div>`;
@@ -3002,6 +3219,7 @@ VIEWS.eod = async el => {
   $('#eod-addtime').onclick = () => openTimeEntry({ mode: 'act', onSaved: () => route() });
   $$('[data-eodedit]', body).forEach(b => b.onclick = async e => { e.preventDefault(); e.stopPropagation(); const l = await q(sb.from('time_logs').select('*').eq('id', b.dataset.eodedit).maybeSingle()).catch(() => null); if (l) openTimeEntry({ entry: l, onSaved: () => route() }); });
   $$('[data-eoddel]', body).forEach(b => b.onclick = e => { e.preventDefault(); e.stopPropagation(); removeTimeEntry(b.dataset.eoddel); });
+  $$('[data-eodmom]', body).forEach(b => b.onclick = async e => { e.preventDefault(); e.stopPropagation(); await openMinutesForLog(b.dataset.eodmom); });
   $('#eod-send').onclick = async e => {
     const b = e.currentTarget, summary = getRich(body, 'eod-sum');
     if (!summary) return toast('Write a short summary of your day', 'bad');
@@ -3722,7 +3940,7 @@ async function clientPage(el, id) {
     <div class="card person-head"><span class="avatar lg">${esc(initials(c.name))}</span>
       <div style="min-width:0"><h2>${esc(c.name)}</h2><div class="muted">${esc([c.kind, c.city, c.country].filter(Boolean).join(' · '))}</div>
         <div style="margin-top:8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span class="pill ${pc}">${pl}</span>${c.started_on ? `<span class="task-sub">Client since ${fmtDate(c.started_on)}</span>` : ''}</div></div>
-      <div class="right">${c.email ? `<a class="btn" href="mailto:${esc(c.email)}">${icon('mail')}Email</a>` : ''}${c.phone ? `<a class="btn" href="tel:${esc(c.phone)}">${icon('phone')}Call</a>` : ''}${c.whatsapp || c.phone ? `<a class="btn" href="${waLink(c.whatsapp || c.phone)}" target="_blank" rel="noopener">WhatsApp</a>` : ''}<button class="btn primary" id="cp-edit">Edit</button>${isAdmin() ? `<button class="btn danger" id="cp-del" title="Delete client">${icon('trash')}</button>` : ''}</div></div>
+      <div class="right">${c.email ? `<a class="btn" href="mailto:${esc(c.email)}">${icon('mail')}Email</a>` : ''}${c.phone ? `<a class="btn" href="tel:${esc(c.phone)}">${icon('phone')}Call</a>` : ''}${c.whatsapp || c.phone ? `<a class="btn" href="${waLink(c.whatsapp || c.phone)}" target="_blank" rel="noopener">WhatsApp</a>` : ''}<button class="btn primary" id="cp-edit">Edit</button>${isAdmin() ? `<button class="btn" id="cp-merge" title="Merge a duplicate client into another">Merge</button>` : ''}${isAdmin() ? `<button class="btn danger" id="cp-del" title="Delete client">${icon('trash')}</button>` : ''}</div></div>
     <div class="card effort-card">
       <div class="card-h"><h2>Effort</h2><span class="sub">${esc(mLabel(month))}</span>
         <div class="right"><select id="cp-month" class="mini" data-nosearch aria-label="Period"><option value="">All time</option>${months.map(m => `<option value="${m}" ${m === month ? 'selected' : ''}>${mLabel(m)}</option>`).join('')}</select><button class="btn sm primary ro-ok" id="cp-xls">${icon('download')}Download report</button></div></div>
@@ -3755,6 +3973,7 @@ async function clientPage(el, id) {
   $('#cp-edit').onclick = () => openClient(c);
   $('#cp-month').onchange = e => { S.cliMonth = { ...(S.cliMonth || {}), [id]: e.target.value }; route(); };
   $('#cp-xls').onclick = () => openEffortReport({ title: c.name, clientName: c.name, projects, month });
+  $('#cp-merge') && ($('#cp-merge').onclick = () => openMerge('client', c));
   $('#cp-del') && ($('#cp-del').onclick = async () => {
     if (!confirm(`Delete the client "${c.name}"?\n\nTheir projects are kept (without a client), and an admin can restore the client from Leave & holidays → Recycle bin.`)) return;
     try { await q(sb.from('clients').delete().eq('id', c.id)); toast('Client deleted. It can be restored from the Recycle bin.'); location.hash = '#/clients'; } catch (e) { toast(e.message, 'bad'); }
@@ -4028,13 +4247,6 @@ function payslipHTML(ps, ytd) {
         <div class="ps-net-kv"><span>Working Days</span><span>:</span><b>${num(ps.working_days)}</b><span>Paid Days</span><span>:</span><b>${num(ps.paid_days)}</b>${lopDeducted(ps) ? `<span>LOP Days</span><span>:</span><b>${num(ps.lop_days)}</b>` : `${b.leave_days != null ? `<span>Leave Days</span><span>:</span><b>${num(b.leave_days)}</b>` : ''}<span>Absent Days</span><span>:</span><b>${num(b.absent)}</b>`}</div></div>
     </div>
     <div class="ps-ids">${ids.map(([k, v]) => `<div><span>${k}</span><span>:</span><b>${esc(v || '—')}</b></div>`).join('')}</div>
-    ${!lopDeducted(ps) ? `<div class="ps-att"><div class="ps-att-h">Attendance this month</div>
-      ${b.leave_days != null ? `<div><span>Leave taken: </span><b>${num(b.leave_days)} day${+b.leave_days === 1 ? '' : 's'}</b></div>` : ''}
-      <div><span>Absent: </span><b>${num(b.absent)} day${+b.absent === 1 ? '' : 's'}</b></div>
-      ${+b.unpaid_leave ? `<div><span>Unpaid leave: </span><b>${num(b.unpaid_leave)} day${+b.unpaid_leave === 1 ? '' : 's'}</b></div>` : ''}
-      <div><span>Late check-ins: </span><b>${+b.late_checkins || 0}</b></div>
-      <div><span>Missed check-outs: </span><b>${+b.missed_checkouts || 0}</b></div>
-      <small>For information only. Nothing has been deducted from salary.</small></div>` : ''}
     <div class="ps-tbl">
       <table><thead><tr><th>Earnings</th><th class="r">Amount</th><th class="r">YTD</th></tr></thead><tbody>
         ${Array.from({ length: n }, (_, i) => `<tr>${cell(rowsE[i], ytd.earn)}</tr>`).join('')}
@@ -4337,7 +4549,7 @@ function openInvoice(inv, B) {
 
 /* ---------- Invoice PDF (same layout as INV-000071) ---------- */
 const INV_CSS = `*{box-sizing:border-box}body{font-family:Figtree,Arial,sans-serif;color:#1B2430;margin:0;font-size:12.5px;line-height:1.45;background:#fff}
-  .inv{max-width:800px;margin:0 auto;padding:36px 40px;position:relative}
+  .inv{max-width:820px;margin:0 auto;padding:44px 48px;position:relative}
   .top{display:flex;justify-content:space-between;gap:24px;align-items:flex-start}
   .logo{display:inline-flex;background:#131C3F;border-radius:8px;padding:8px 14px;-webkit-print-color-adjust:exact;print-color-adjust:exact;margin-bottom:10px}.logo img{height:34px;display:block}
   .co b{font-size:15px}.co div{color:#4A5565;white-space:pre-line}
@@ -4352,7 +4564,7 @@ const INV_CSS = `*{box-sizing:border-box}body{font-family:Figtree,Arial,sans-ser
   .keep{break-inside:avoid;page-break-inside:avoid}tr{break-inside:avoid;page-break-inside:avoid}thead{display:table-header-group}
   .note{margin-top:14px;color:#4A5565;white-space:pre-line}.foot{margin-top:28px;text-align:center;color:#8A94A6;font-size:11px}
   .stamp{position:absolute;top:120px;left:50%;transform:translateX(-50%) rotate(-18deg);font-size:80px;font-weight:800;color:rgba(181,58,43,.12);letter-spacing:.1em;pointer-events:none}
-  .hint{font-family:Arial,sans-serif;text-align:center;color:#5B6577;font-size:13px;padding:10px;background:#FCF1DE}@page{size:A4;margin:14mm 14mm 16mm}@media print{.hint{display:none}.inv{padding:0}}`;
+  .hint{font-family:Arial,sans-serif;text-align:center;color:#5B6577;font-size:13px;padding:10px;background:#FCF1DE}@page{size:A4;margin:18mm 18mm 18mm 18mm}@media print{.hint{display:none}.inv{padding:0}}`;
 function invoiceHTML(inv, st) {
   const co = Object.keys(inv.company || {}).length ? inv.company : { name: st.company_name, address: st.address, phone: st.phone, email: st.email, gstin: st.gstin, pan: st.pan, bank_name: st.bank_name, account_name: st.account_name, account_no: st.account_no, ifsc: st.ifsc, branch: st.branch, account_type: st.account_type, footer_note: st.footer_note };
   const b = inv.bill_to || {}, g = Number(inv.gst_rate || 0), intra = inv.intra_state !== false, items = inv.items || [];
@@ -4784,7 +4996,9 @@ VIEWS.settings = async el => {
         <div class="field"><label for="st-drive">Shared drive link</label><input id="st-drive" type="url" value="${esc(st.drive_url || '')}" placeholder="https://drive.google.com/drive/folders/…"><span class="hint">Shown to everyone in Knowledge base → Company files.</span></div>
         <button class="btn primary" id="st-drive-save" style="margin-top:12px">Save link</button></div></div>
       <div class="card"><div class="card-h"><h2>EOD report email</h2></div><div class="card-b">
-        <div class="field"><label for="eod-to">Send every EOD report to <span class="task-sub" style="font-weight:400">(also used for “Open in Gmail”)</span></label><textarea id="eod-to" rows="2" placeholder="support@sharvii.com, mounika@sharvii.com">${esc(st.eod_recipients || '')}</textarea><span class="hint">Separate emails with commas. The person's manager is added automatically and they get a copy.</span></div>
+        <div class="field"><label for="eod-to">EOD emails: To</label><textarea id="eod-to" rows="2" placeholder="support@sharvii.com, mounika@sharvii.com">${esc(st.eod_recipients || '')}</textarea><span class="hint">Separate emails with commas.</span></div>
+        <div class="field"><label for="eod-cc">EOD emails: CC</label><textarea id="eod-cc" rows="2" placeholder="support@sharvii.com">${esc(st.eod_cc || '')}</textarea><span class="hint">The person's manager is added to CC automatically.</span></div>
+        <div class="field"><label for="mom-cc">Meeting minutes: always copy</label><textarea id="mom-cc" rows="2" placeholder="mounika@sharvii.com, support@sharvii.com">${esc(st.mom_cc || '')}</textarea><span class="hint">In CC on client minutes, and To on internal minutes (with the team who attended).</span></div>
         <label class="check" style="margin-top:12px"><input type="checkbox" id="eod-on" ${st.eod_email_enabled ? 'checked' : ''}> Email every EOD report automatically</label>
         <span class="hint muted" style="display:block;font-size:12.5px;margin-top:4px">Goes to the people above, with the team member in CC. Replies go to the team member. Turn on only after the <b>send-eod</b> email function is set up.</span>
         <button class="btn primary" id="eod-to-save" style="margin-top:12px">Save</button></div></div>
@@ -4813,7 +5027,7 @@ VIEWS.settings = async el => {
   })();
   $('#ai-on').onchange = async e => { try { await q(sb.from('settings').update({ ai_enabled: e.target.checked }).eq('id', 1)); toast(e.target.checked ? 'AI summary turned on' : 'AI summary turned off'); await loadDirectory(); } catch (err) { e.target.checked = !e.target.checked; toast(err.message, 'bad'); } };
   $('#st-drive-save').onclick = async () => { const u = $('#st-drive').value.trim(); if (u && !/^https?:\/\//i.test(u)) return toast('The link must start with https://', 'bad'); try { await q(sb.from('settings').update({ drive_url: u || null }).eq('id', 1)); toast('Drive link saved'); route(); } catch (e) { toast(e.message, 'bad'); } };
-  $('#eod-to-save').onclick = async () => { try { await q(sb.from('settings').update({ eod_recipients: $('#eod-to').value.trim(), eod_email_enabled: $('#eod-on').checked }).eq('id', 1)); await loadDirectory(); toast('EOD recipients saved'); route(); } catch (e) { toast(e.message, 'bad'); } };
+  $('#eod-to-save').onclick = async () => { try { await q(sb.from('settings').update({ eod_recipients: $('#eod-to').value.trim(), eod_email_enabled: $('#eod-on').checked, ...('eod_cc' in st ? { eod_cc: $('#eod-cc').value.trim(), mom_cc: $('#mom-cc').value.trim() } : {}) }).eq('id', 1)); await loadDirectory(); toast('EOD recipients saved'); route(); } catch (e) { toast(e.message, 'bad'); } };
   $('#bk-run').onclick = async e => { const b = e.currentTarget, h = b.innerHTML; b.disabled = true; b.textContent = 'Preparing…'; try { await downloadBackup(); toast('Backup downloaded. Keep it in Google Drive.'); } catch (err) { toast(err.message, 'bad'); } b.disabled = false; b.innerHTML = h; };
   $('#sh-save').onclick = async () => {
     const v = id => $(id).value;
