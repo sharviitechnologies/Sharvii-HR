@@ -639,7 +639,8 @@ body.ro #t-addtime, body.ro #cp-proj, body.ro #kb-new, body.ro #kb-new2, body.ro
 body.ro #pr-gen, body.ro #pr-pub, body.ro [data-psa], body.ro [data-psp], body.ro [data-psu], body.ro [data-psd], body.ro .req-act,
 body.ro #h-form, body.ro [data-save-lt], body.ro [data-restore], body.ro [data-del-h], body.ro #e-add, body.ro #ld-new, body.ro #cl-new { display:none !important }
 body.ro .ro-lock .dialog-f .btn.primary:not(.ro-ok), body.ro .ro-lock .dialog-f .btn.danger:not(.ro-ok) { display:none !important }
-/* ---------- v29: EOD task links ---------- */
+/* ---------- v29: EOD task links, meeting notes paste ---------- */
+.mm-paste{background:var(--canvas);border:1px dashed var(--line);border-radius:10px;padding:12px 14px}
 .eod-open{color:inherit;text-decoration:none;border-bottom:1px dashed var(--ink-3)}.eod-open:hover{color:var(--brand);border-bottom-color:var(--brand)}
 /* ---------- v28: check-out reminder bar ---------- */
 #co-bar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;background:#FDECEA;border:1px solid #F2B8B1;border-left:4px solid var(--bad);color:var(--ink);border-radius:10px;padding:10px 14px;margin:0 0 16px;font-size:14px;position:sticky;top:8px;z-index:30;box-shadow:0 2px 8px rgba(19,28,63,.08)}
@@ -2946,7 +2947,9 @@ function momLines(m) {
   const actions = (m.actions || []).filter(a => (a.text || '').trim()).map(a => `${a.text.trim()}${momOwner(a) ? ` - ${momOwner(a)}` : ''}${a.due ? ` - ${fmtDate(a.due)}` : ''}`);
   const team = (m.team_ids || []).map(id => nameOf(id));
   const clientName = (S.clients || []).find(c => c.id === m.client_id)?.name || S.projects.find(p => p.id === m.project_id)?.client || '';
-  return { discussed: P(m.discussed), decisions: P(m.decisions), actions, next: P(m.next_steps), risks: P(m.risks), notes: P(m.internal_notes), team, clientName,
+  const sumAll = String(m.summary || '').split('\n').map(x => x.trim()).filter(Boolean);
+  return { summaryPara: sumAll.filter(x => x.length > 140).join(' '), summaryPts: sumAll.filter(x => x.length <= 140).map(x => x.replace(/^\s*(?:[-*•]|\d+[.)])\s*/, '')),
+    discussed: P(m.discussed), decisions: P(m.decisions), actions, next: P(m.next_steps), risks: P(m.risks), notes: P(m.internal_notes), team, clientName,
     date: fmtDate(m.meeting_date), clientPeople: (m.client_people || '').trim() };
 }
 function momClientEmail(m) {
@@ -2962,11 +2965,13 @@ function momClientEmail(m) {
 function momInternalEmail(m) {
   const L = momLines(m), subject = `Internal MoM - ${[L.clientName, m.topic].filter(Boolean).join(' / ')} - ${L.date}`;
   const text = [`Call: ${m.topic} - ${L.clientName || 'Internal'}`, `Date: ${L.date}`, `Attendees: ${[L.team.join(', '), L.clientPeople].filter(Boolean).join(', ') || '-'}`, '',
-    ...(m.kind === 'client' && L.discussed.length ? ['Discussed', ptsText(L.discussed, false), ''] : []),
+    ...(L.summaryPara || L.summaryPts.length ? ['Summary', ...(L.summaryPara ? [L.summaryPara] : []), ...(L.summaryPts.length ? [ptsText(L.summaryPts, false)] : []), ''] : []),
+    ...(L.discussed.length ? ['Discussed', ptsText(L.discussed, false), ''] : []),
     'Decisions', ptsText(L.decisions, false), '', 'Actions', ptsText(L.actions, false), '', 'Open risks', ptsText(L.risks, false), '', 'Internal notes', ptsText(L.notes, false)].join('\n');
   const H = (t, arr) => `<p style="margin:12px 0 0"><b>${t}</b></p>${ptsHTML(arr, false)}`;
   const html = `<div style="font-family:Arial,sans-serif;font-size:14px;color:#1B2430"><p style="margin:0"><b>Call:</b> ${esc(m.topic)} - ${esc(L.clientName || 'Internal')}<br><b>Date:</b> ${esc(L.date)}<br><b>Attendees:</b> ${esc([L.team.join(', '), L.clientPeople].filter(Boolean).join(', ') || '-')}</p>
-    ${m.kind === 'client' && L.discussed.length ? H('Discussed', L.discussed) : ''}${H('Decisions', L.decisions)}${actionsTable(m, true) || H('Actions', [])}${H('Open risks', L.risks)}${H('Internal notes', L.notes)}</div>`;
+    ${L.summaryPara || L.summaryPts.length ? `<p style="margin:12px 0 0"><b>Summary</b></p>${L.summaryPara ? `<p style="margin:4px 0 0">${esc(L.summaryPara)}</p>` : ''}${L.summaryPts.length ? ptsHTML(L.summaryPts, false) : ''}` : ''}
+    ${L.discussed.length ? H('Discussed', L.discussed) : ''}${H('Decisions', L.decisions)}${actionsTable(m, true) || H('Actions', [])}${H('Open risks', L.risks)}${H('Internal notes', L.notes)}</div>`;
   const team = (m.team_ids || []).map(id => profileOf(id).email).filter(Boolean);
   return { subject, text, html, to: emailList([S.settings.mom_cc, ...team].join(',')).filter(x => x !== (S.me.email || '').toLowerCase()), cc: [] };
 }
@@ -2975,6 +2980,66 @@ function actionsTable(m, internal) {
   if (!rows.length) return '';
   const td = 'border:1px solid #D5DBE3;padding:6px 10px;font-size:13px;vertical-align:top', th = td + ';background:#131C3F;color:#fff;text-align:left';
   return `<p style="margin:12px 0 4px"><b>${internal ? 'Actions' : 'Action items'}</b></p><table style="border-collapse:collapse"><tr><th style="${th}">Action</th><th style="${th}">Owner</th><th style="${th}">Due</th></tr>${rows.map(a => `<tr><td style="${td}">${esc(a.text.trim())}</td><td style="${td}">${esc(momOwner(a) || '-')}</td><td style="${td};white-space:nowrap">${a.due ? esc(fmtDate(a.due)) : '-'}</td></tr>`).join('')}</table>`;
+}
+
+/* Read meeting notes pasted from the recorder (recap page) into minutes fields */
+function parseMeetingNotes(raw, team = []) {
+  const MON = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
+  const isoOf = s => { const m = String(s).match(/(\d{1,2})\s+([A-Za-z]{3})[a-z]*\s+(\d{4})/); if (m && MON[m[2].toLowerCase()]) return `${m[3]}-${String(MON[m[2].toLowerCase()]).padStart(2, '0')}-${m[1].padStart(2, '0')}`; const d = String(s).match(/(\d{4})-(\d{2})-(\d{2})/); return d ? d[0] : null; };
+  const TS = /^\s*\[?\d{1,2}:\d{2}(?::\d{2})?\]?\s*/;
+  let lines = String(raw || '').replace(/\r/g, '').split('\n').map(l => l.replace(/ /g, ' ').replace(/^\s*(?:[-*•◦▪]|\d+[.)])\s+/, '').trim()).filter(Boolean);
+  // a timestamp alone on its line belongs to the next line
+  const joined = []; for (let i = 0; i < lines.length; i++) { if (/^\[?\d{1,2}:\d{2}(?::\d{2})?\]?$/.test(lines[i]) && lines[i + 1]) { joined.push(lines[i] + ' ' + lines[++i]); } else joined.push(lines[i]); }
+  lines = joined;
+  const sec = l => /^summary$/i.test(l) ? 'summary' : /^(action items?|actions|next steps|to-?dos?)(\s*\(\d+\))?$/i.test(l) ? 'actions' : /^decisions?(\s+made)?(\s*\(\d+\))?$/i.test(l) ? 'decisions'
+    : /^(key )?(discussion points|points discussed|topics( discussed)?|discussion|key points|highlights)(\s*\(\d+\))?$/i.test(l) ? 'discussion' : /^(transcript|recap)$/i.test(l) ? 'skip' : null;
+  const out = { topic: '', date: null, people: [], summary: '', summaryPoints: [], discussed: [], decisions: [], actions: [] };
+  let cur = 'head', lastTopic = null;
+  const head = [];
+  for (const l0 of lines) {
+    const s = sec(l0); if (s) { cur = s; lastTopic = null; continue; }
+    if (cur === 'head') { head.push(l0); continue; }
+    if (cur === 'skip') continue;
+    if (/^["“”'‘]/.test(l0)) continue;                               // quotes from the transcript
+    const l = l0.replace(TS, '').trim(); if (!l) continue;
+    const hadTs = TS.test(l0);
+    if (cur === 'summary') { if (l.length > 140 && !out.summary) out.summary = l; else out.summaryPoints.push(l); }
+    else if (cur === 'decisions') out.decisions.push(l);
+    else if (cur === 'discussion') {
+      if (hadTs || !lastTopic) { lastTopic = { title: l, detail: '' }; out.discussed.push(lastTopic); }
+      else { lastTopic.detail = lastTopic.detail ? lastTopic.detail + ' ' + l : l; lastTopic = hadTs ? lastTopic : null; }
+    } else if (cur === 'actions') {
+      const m = l.match(/^([A-Z][\w.'-]*(?:\s+[A-Z][\w.'-]*){0,3})\s*:\s*(.+)$/);
+      let who = m ? m[1] : '', text = m ? m[2] : l, due = null;
+      const dm = text.match(/\s*\(?\b(?:due|by)\s*:?\s*(\d{4}-\d{2}-\d{2}|\d{1,2}\s+[A-Za-z]{3}[a-z]*\s+\d{4})\)?\s*$/i);
+      if (dm) { due = isoOf(dm[1]); text = text.slice(0, dm.index).trim(); }
+      out.actions.push({ who, text, due });
+    }
+  }
+  // header: title, then "05 Dec 2026 · 48 min · Name, Name"
+  for (let i = 0; i < head.length; i++) {
+    const h = head[i];
+    if (/\d{1,2}\s+[A-Za-z]{3}[a-z]*\s+\d{4}/.test(h) && /[·|•]/.test(h)) {
+      out.date = isoOf(h);
+      const parts = h.split(/\s*[·|•]\s*/); const names = parts[parts.length - 1];
+      if (!/\d/.test(names)) out.people = names.split(/\s*,\s*|\s+and\s+/).map(x => x.trim()).filter(Boolean);
+      if (!out.topic && i > 0) out.topic = head[i - 1];
+    }
+  }
+  if (!out.topic) out.topic = head.find(h => !/^(recap|transcript|summary)$/i.test(h) && h.length < 120) || '';
+  if (!out.summary && out.summaryPoints.length && out.summaryPoints[0].length > 100) out.summary = out.summaryPoints.shift();
+  // match people to the team (by first name, then the start of the surname: "Mounika Gummalla" = "Mounika Gummala")
+  const match = name => {
+    const n = String(name || '').toLowerCase().trim(); if (!n) return null;
+    const [f, l] = n.split(/\s+/);
+    const c = team.filter(p => (p.full_name || '').toLowerCase().split(/\s+/)[0] === f);
+    if (c.length === 1) return c[0];
+    return c.find(p => l && ((p.full_name || '').toLowerCase().split(/\s+/)[1] || '').slice(0, 4) === l.slice(0, 4)) || null;
+  };
+  out.teamIds = [...new Set(out.people.map(match).filter(Boolean).map(p => p.id))];
+  out.others = out.people.filter(n => !match(n));
+  out.actions = out.actions.map(a => { const p = match(a.who); return { text: a.text, owner_id: p?.id || null, owner_name: p ? null : (a.who || null), due: a.due, mk: false }; });
+  return out;
 }
 
 async function openMinutesForLog(logId) {
@@ -2988,11 +3053,11 @@ async function openMinutes(init = {}) {
   if (!S.projects?.length) S.projects = await q(sb.from('projects').select('*').order('name')).catch(() => []);
   const m = init.id ? JSON.parse(JSON.stringify(init)) : {
     kind: /client/i.test(init.topic || '') ? 'client' : 'internal', topic: init.topic || '', project_id: init.project_id || null, meeting_date: init.meeting_date || istDate(),
-    team_ids: [S.me.id], client_people: '', client_emails: '', recording_summary: '', discussed: '', decisions: '', actions: [], next_steps: '', risks: '', internal_notes: '', log_id: init.log_id || null };
+    team_ids: [S.me.id], client_people: '', client_emails: '', recording_summary: '', summary: '', discussed: '', decisions: '', actions: [], next_steps: '', risks: '', internal_notes: '', log_id: init.log_id || null };
   if (!m.client_emails && m.project_id) { const pr = S.projects.find(p => p.id === m.project_id), c = S.clients.find(x => x.id === pr?.client_id); if (c?.email && m.kind === 'client') m.client_emails = c.email; }
   const team = S.profiles.filter(p => p.is_active);
-  const ownerOpts = sel => `<option value="">Owner…</option><optgroup label="Sharvii">${team.map(p => `<option value="u:${p.id}" ${sel === 'u:' + p.id ? 'selected' : ''}>${esc(p.full_name || p.email)}</option>`).join('')}</optgroup><option value="client" ${sel === 'client' ? 'selected' : ''}>Client</option>`;
-  const actRow = (a, i) => `<div class="mom-act" data-ai="${i}"><input type="text" data-ak="text" value="${esc(a.text || '')}" placeholder="What needs to be done"><select data-ak="owner" data-nosearch>${ownerOpts(a.owner_id ? 'u:' + a.owner_id : a.owner_name === 'Client' ? 'client' : '')}</select><input type="date" data-ak="due" value="${esc(a.due || '')}">
+  const ownerOpts = (sel, other) => `<option value="">Owner…</option><optgroup label="Sharvii">${team.map(p => `<option value="u:${p.id}" ${sel === 'u:' + p.id ? 'selected' : ''}>${esc(p.full_name || p.email)}</option>`).join('')}</optgroup><option value="client" ${sel === 'client' ? 'selected' : ''}>Client</option>${other ? `<option value="n:${esc(other)}" selected>${esc(other)}</option>` : ''}`;
+  const actRow = (a, i) => `<div class="mom-act" data-ai="${i}"><input type="text" data-ak="text" value="${esc(a.text || '')}" placeholder="What needs to be done"><select data-ak="owner" data-nosearch>${ownerOpts(a.owner_id ? 'u:' + a.owner_id : a.owner_name === 'Client' ? 'client' : a.owner_name ? 'n:' + a.owner_name : '', !a.owner_id && a.owner_name && a.owner_name !== 'Client' ? a.owner_name : '')}</select><input type="date" data-ak="due" value="${esc(a.due || '')}">
       ${a.task_id ? '<span class="pill ok" title="Already a Hub task">Task ✓</span>' : `<label class="check" title="Create a Hub task for this person, in this project"><input type="checkbox" data-ak="mk" ${a.mk ? 'checked' : ''}> Hub task</label>`}<button class="x-btn" type="button" data-arm="${i}" aria-label="Remove action">${icon('trash')}</button></div>`;
   openModal({ title: init.id ? `Minutes: ${m.topic}` : 'Minutes of meeting', wide: true,
     body: `<div class="form-grid">
@@ -3002,15 +3067,16 @@ async function openMinutes(init = {}) {
         <div class="field"><label for="mm-date">Date</label><input id="mm-date" type="date" value="${esc(m.meeting_date)}" max="${istDate()}"></div>
         <div class="field full"><label for="mm-proj">Project</label><select id="mm-proj"><option value="">No project (internal)</option>${S.projects.filter(p => p.status !== 'completed' || p.id === m.project_id).map(p => `<option value="${p.id}" ${p.id === m.project_id ? 'selected' : ''}>${esc(p.name)}${p.client ? ` · ${esc(p.client)}` : ''}</option>`).join('')}</select></div>
         <div class="field full"><label>Sharvii attendees</label><div class="chips-pick">${team.map(p => `<label class="chip-ck"><input type="checkbox" data-tm="${p.id}" ${m.team_ids.includes(p.id) ? 'checked' : ''}><span>${esc(p.full_name || p.email)}</span></label>`).join('')}</div></div>
-        <div class="field c-only"><label for="mm-cpeople">Client attendees</label><input id="mm-cpeople" type="text" value="${esc(m.client_people || '')}" placeholder="e.g. Ramesh (YFS), Priya (YFS)"></div>
+        <div class="field"><label for="mm-cpeople" id="mm-cpl">${m.kind === 'client' ? 'Client attendees' : 'Other attendees'}</label><input id="mm-cpeople" type="text" value="${esc(m.client_people || '')}" placeholder="e.g. Ramesh (YFS), Priya (YFS)"></div>
         <div class="field c-only"><label for="mm-cemails">Client emails (the minutes go to)</label><input id="mm-cemails" type="text" value="${esc(m.client_emails || '')}" placeholder="name@client.org, other@client.org"></div>
-        <div class="field full"><details ${m.recording_summary ? 'open' : ''}><summary class="task-sub" style="cursor:pointer;font-weight:600">Paste the summary from the meeting recording (optional)</summary>
-          <textarea id="mm-rec" rows="5" style="margin-top:8px" placeholder="Paste the recorder's summary here, then press the button to turn it into points.">${esc(m.recording_summary || '')}</textarea>
-          <button class="btn sm" type="button" id="mm-userec" style="margin-top:6px">Use as “${m.kind === 'client' ? 'Discussed' : 'Decisions'}” points</button></details></div>
-        <div class="field full c-only"><label for="mm-disc">Discussed <span class="task-sub" style="font-weight:400">one point per line</span></label><textarea id="mm-disc" rows="4">${esc(m.discussed || '')}</textarea></div>
+        <div class="field full mm-paste"><label for="mm-rec">📋 Paste the meeting notes <span class="task-sub" style="font-weight:400">from the recorder: select all (Ctrl+A), copy (Ctrl+C), paste here. The form fills itself, then check it.</span></label>
+          <textarea id="mm-rec" rows="${m.recording_summary ? 4 : 6}" placeholder="Paste the whole recap: title, summary, action items, decisions, discussion points…">${esc(m.recording_summary || '')}</textarea>
+          <div style="display:flex;gap:10px;align-items:center;margin-top:6px;flex-wrap:wrap"><button class="btn sm" type="button" id="mm-userec">Fill the form from these notes</button><span class="task-sub" id="mm-recnote"></span></div></div>
+        <div class="field full"><label for="mm-sum">Summary <span class="task-sub" style="font-weight:400">internal minutes only</span></label><textarea id="mm-sum" rows="4">${esc(m.summary || '')}</textarea></div>
+        <div class="field full"><label for="mm-disc">Discussed <span class="task-sub" style="font-weight:400">one point per line</span></label><textarea id="mm-disc" rows="4">${esc(m.discussed || '')}</textarea></div>
         <div class="field full"><label for="mm-dec">Decisions <span class="task-sub" style="font-weight:400">what was agreed, one per line</span></label><textarea id="mm-dec" rows="3">${esc(m.decisions || '')}</textarea></div>
         <div class="field full"><label>Action items</label><div id="mm-acts"></div><button class="btn sm" type="button" id="mm-addact" style="margin-top:6px">${icon('plus')}Add action</button>
-          <span class="hint">Tick “Hub task” to create a task for that person with the due date, in this project.</span></div>
+          <span class="hint">Tick “Hub task” to create a task for that person with the due date, in this project. <button class="btn link" type="button" id="mm-tickall" style="font-size:13px">Tick all team actions</button></span></div>
         <div class="field full c-only"><label for="mm-next">Next steps / next call</label><textarea id="mm-next" rows="2">${esc(m.next_steps || '')}</textarea></div>
         <div class="field full"><label for="mm-risk">Open risks <span class="task-sub" style="font-weight:400">internal only · scope, price, dependencies, client concerns. Write “None” only if there truly is none.</span></label><textarea id="mm-risk" rows="2">${esc(m.risks || '')}</textarea></div>
         <div class="field full"><label for="mm-notes">Internal notes <span class="task-sub" style="font-weight:400">internal only · never sent to the client</span></label><textarea id="mm-notes" rows="2">${esc(m.internal_notes || '')}</textarea></div>
@@ -3018,26 +3084,42 @@ async function openMinutes(init = {}) {
     footer: `${init.id ? '<button class="btn danger" id="mm-del" style="margin-right:auto">Delete</button>' : ''}<button class="btn" data-close>${init.id ? 'Close' : 'Not now'}</button><button class="btn primary" id="mm-save">Save and send</button>`,
     onMount: (root, close) => {
       $('[data-close]', root).onclick = close;
-      const paintKind = () => { $$('[data-mk]', root).forEach(b => b.classList.toggle('on', b.dataset.mk === m.kind)); $$('.c-only', root).forEach(x => x.hidden = m.kind !== 'client');
-        $('#mm-kindhint', root).textContent = m.kind === 'client' ? 'You will send two emails: the client minutes (to the client, Mounika and Umesh sir in copy) and the internal minutes (to Mounika, Umesh sir and the team).' : 'You will send the internal minutes to Mounika, Umesh sir and the team members who attended.';
-        $('#mm-userec', root).textContent = `Use as “${m.kind === 'client' ? 'Discussed' : 'Decisions'}” points`; };
+      const paintKind = () => { $$('[data-mk]', root).forEach(b => b.classList.toggle('on', b.dataset.mk === m.kind)); $$('.c-only', root).forEach(x => x.hidden = m.kind !== 'client'); $('#mm-cpl', root).textContent = m.kind === 'client' ? 'Client attendees' : 'Other attendees (not in the team)';
+        $('#mm-kindhint', root).textContent = m.kind === 'client' ? 'You will send two emails: the client minutes (to the client, Mounika and Umesh sir in copy) and the internal minutes (to Mounika, Umesh sir and the team).' : 'You will send the internal minutes to Mounika, Umesh sir and the team members who attended.'; };
       $$('[data-mk]', root).forEach(b => b.onclick = () => { m.kind = b.dataset.mk; paintKind(); });
       const readActs = () => { m.actions = $$('.mom-act', root).map(r => { const i = +r.dataset.ai, old = m.actions[i] || {}, own = $('[data-ak="owner"]', r).value;
-        return { text: $('[data-ak="text"]', r).value, owner_id: own.startsWith('u:') ? own.slice(2) : null, owner_name: own === 'client' ? 'Client' : null, due: $('[data-ak="due"]', r).value || null, task_id: old.task_id || null, mk: $('[data-ak="mk"]', r)?.checked || false }; }); };
+        return { text: $('[data-ak="text"]', r).value, owner_id: own.startsWith('u:') ? own.slice(2) : null, owner_name: own === 'client' ? 'Client' : own.startsWith('n:') ? own.slice(2) : null, due: $('[data-ak="due"]', r).value || null, task_id: old.task_id || null, mk: $('[data-ak="mk"]', r)?.checked || false }; }); };
       const paintActs = () => { $('#mm-acts', root).innerHTML = m.actions.map(actRow).join('') || '<div class="task-sub">No action items yet.</div>';
         $$('[data-arm]', root).forEach(b => b.onclick = () => { readActs(); m.actions.splice(+b.dataset.arm, 1); paintActs(); });
         $$('.mom-act', root).forEach(r => { const sel = $('[data-ak="owner"]', r), lab = $('[data-ak="mk"]', r)?.closest('label'); const sync = () => { if (lab) lab.style.visibility = sel.value.startsWith('u:') ? '' : 'hidden'; }; sel.addEventListener('change', sync); sync(); }); };
       $('#mm-addact', root).onclick = () => { readActs(); m.actions.push({ text: '', owner_id: null, due: null, mk: true }); paintActs(); setTimeout(() => $$('.mom-act input[data-ak="text"]', root).pop()?.focus(), 30); };
-      $('#mm-userec', root).onclick = () => { const pts = toPoints($('#mm-rec', root).value); if (!pts.length) return toast('Paste the summary first');
-        const t = $(m.kind === 'client' ? '#mm-disc' : '#mm-dec', root); t.value = [t.value.trim(), ...pts].filter(Boolean).join('\n'); toast('Added as points. Edit them as needed.'); };
+      const fillFromNotes = () => {
+        const raw = $('#mm-rec', root).value; if (!raw.trim()) return toast('Paste the meeting notes first');
+        const N = parseMeetingNotes(raw, team);
+        if (!N.summary && !N.summaryPoints.length && !N.discussed.length && !N.decisions.length && !N.actions.length) { $('#mm-sum', root).value = raw.trim(); $('#mm-recnote', root).textContent = 'Could not find the sections, so the notes went into Summary. Split them into the fields below.'; return; }
+        readActs();
+        if (N.topic && !$('#mm-topic', root).value.trim()) $('#mm-topic', root).value = N.topic;
+        if (N.date && N.date <= istDate()) $('#mm-date', root).value = N.date;
+        N.teamIds.forEach(id => { const c = $(`[data-tm="${id}"]`, root); if (c) c.checked = true; });
+        if (N.others.length && !$('#mm-cpeople', root).value.trim()) $('#mm-cpeople', root).value = N.others.join(', ');
+        $('#mm-sum', root).value = [N.summary, ...N.summaryPoints.map(x => '- ' + x)].filter(Boolean).join('\n');
+        if (N.discussed.length) $('#mm-disc', root).value = N.discussed.map(d => d.detail ? `${d.title}: ${d.detail}` : d.title).join('\n');
+        if (N.decisions.length) $('#mm-dec', root).value = N.decisions.join('\n');
+        if (N.actions.length) { m.actions = [...m.actions.filter(a => (a.text || '').trim()), ...N.actions]; paintActs(); }
+        $('#mm-recnote', root).textContent = `Filled in: ${N.discussed.length} discussion point${N.discussed.length === 1 ? '' : 's'}, ${N.decisions.length} decision${N.decisions.length === 1 ? '' : 's'}, ${N.actions.length} action item${N.actions.length === 1 ? '' : 's'}${N.teamIds.length ? `, ${N.teamIds.length} attendee${N.teamIds.length === 1 ? '' : 's'} ticked` : ''}. Check them, add the open risks, then Save and send.`;
+        toast('Form filled from the notes');
+      };
+      $('#mm-userec', root).onclick = fillFromNotes;
+      $('#mm-rec', root).addEventListener('paste', () => setTimeout(fillFromNotes, 50));
+      $('#mm-tickall', root).onclick = () => { $$('.mom-act', root).forEach(r => { const own = $('[data-ak="owner"]', r).value, ck = $('[data-ak="mk"]', r); if (ck && own.startsWith('u:')) ck.checked = true; }); toast('Team actions will become Hub tasks'); };
       $('#mm-proj', root).onchange = e => { const pr = S.projects.find(p => p.id === e.target.value), c = S.clients.find(x => x.id === pr?.client_id); if (c?.email && !$('#mm-cemails', root).value.trim()) $('#mm-cemails', root).value = c.email; };
       $('#mm-del', root) && ($('#mm-del', root).onclick = async () => { if (!confirm('Delete these minutes? They can be restored from the Recycle bin.')) return; try { await q(sb.from('meeting_minutes').delete().eq('id', m.id)); close(); toast('Minutes deleted'); route(); } catch (e) { toast(e.message, 'bad'); } });
       $('#mm-save', root).onclick = async () => {
         readActs();
         const v = id => $(id, root).value.trim(), pid = v('#mm-proj') || null, pr = S.projects.find(p => p.id === pid);
         const row = { kind: m.kind, topic: v('#mm-topic'), meeting_date: v('#mm-date') || istDate(), project_id: pid, client_id: pr?.client_id || null, log_id: m.log_id || null,
-          team_ids: $$('[data-tm]', root).filter(c => c.checked).map(c => c.dataset.tm), client_people: m.kind === 'client' ? v('#mm-cpeople') || null : null, client_emails: m.kind === 'client' ? v('#mm-cemails') || null : null,
-          recording_summary: v('#mm-rec') || null, discussed: m.kind === 'client' ? v('#mm-disc') || null : null, decisions: v('#mm-dec') || null,
+          team_ids: $$('[data-tm]', root).filter(c => c.checked).map(c => c.dataset.tm), client_people: v('#mm-cpeople') || null, client_emails: m.kind === 'client' ? v('#mm-cemails') || null : null,
+          recording_summary: v('#mm-rec') || null, summary: v('#mm-sum') || null, discussed: v('#mm-disc') || null, decisions: v('#mm-dec') || null,
           next_steps: m.kind === 'client' ? v('#mm-next') || null : null, risks: v('#mm-risk') || null, internal_notes: v('#mm-notes') || null };
         if (!row.topic) return toast('Add the topic of the meeting', 'bad');
         if (!row.decisions && !(row.discussed || '').trim()) return toast(m.kind === 'client' ? 'Add what was discussed or decided' : 'Add what was decided', 'bad');
@@ -3055,7 +3137,8 @@ async function openMinutes(init = {}) {
             }
           }
           row.actions = acts.map(({ mk, ...a }) => ({ ...a, text: a.text.trim() }));
-          const saved = m.id ? await q(sb.from('meeting_minutes').update(row).eq('id', m.id).select().single()) : await q(sb.from('meeting_minutes').insert(row).select().single());
+          const put = r => m.id ? q(sb.from('meeting_minutes').update(r).eq('id', m.id).select().single()) : q(sb.from('meeting_minutes').insert(r).select().single());
+          let saved; try { saved = await put(row); } catch (e1) { if (!/summary/.test(e1.message)) throw e1; const { summary, ...rest } = row; saved = { ...(await put(rest)), summary }; }   // before update_v29
           const made = acts.filter(a => a.mk && a.task_id).length;
           close(); toast(`Minutes saved${made ? `, ${made} Hub task${made === 1 ? '' : 's'} created` : ''}`); sendMinutes(saved);
         } catch (e) { toast(momMissing(e) ? 'Ask an admin to run update_v26.sql in Supabase first' : e.message, 'bad'); b.disabled = false; b.textContent = 'Save and send'; }
@@ -3073,7 +3156,7 @@ function sendMinutes(m) {
     body: `<p style="margin-top:0">For each email: press <b>Copy table</b>, then <b>Open Gmail</b>. Gmail opens with the addresses and subject filled in: click in the message, paste (<b>Ctrl+V</b>, or ⌘V on Mac) and Send.</p>
       ${C ? box('c', '1. Client minutes', `To ${esc(C.to.join(', ') || 'the client')}${C.cc.length ? `, CC ${esc(C.cc.join(', '))}` : ''}`, m.sent_client_at, C) : ''}
       ${box('i', `${C ? '2. ' : ''}Internal minutes`, `To ${esc(I.to.join(', ') || '—')}`, m.sent_internal_at, I)}
-      <details><summary class="task-sub" style="cursor:pointer">Preview</summary><div style="border:1px solid var(--line);border-radius:8px;padding:14px;margin-top:8px;background:#fff">${C ? C.html + '<hr style="margin:16px 0">' : ''}${I.html}</div></details>`,
+      <details open><summary class="task-sub" style="cursor:pointer;font-weight:600">Preview of the email${C ? 's' : ''}</summary><div style="border:1px solid var(--line);border-radius:8px;padding:14px;margin-top:8px;background:#fff">${C ? C.html + '<hr style="margin:16px 0">' : ''}${I.html}</div></details>`,
     footer: '<button class="btn" data-close>Done</button>',
     onMount: (root, close) => {
       $('[data-close]', root).onclick = () => { close(); route(); };
