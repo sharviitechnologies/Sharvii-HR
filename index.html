@@ -639,6 +639,8 @@ body.ro #t-addtime, body.ro #cp-proj, body.ro #kb-new, body.ro #kb-new2, body.ro
 body.ro #pr-gen, body.ro #pr-pub, body.ro [data-psa], body.ro [data-psp], body.ro [data-psu], body.ro [data-psd], body.ro .req-act,
 body.ro #h-form, body.ro [data-save-lt], body.ro [data-restore], body.ro [data-del-h], body.ro #e-add, body.ro #ld-new, body.ro #cl-new { display:none !important }
 body.ro .ro-lock .dialog-f .btn.primary:not(.ro-ok), body.ro .ro-lock .dialog-f .btn.danger:not(.ro-ok) { display:none !important }
+/* ---------- v29: EOD task links ---------- */
+.eod-open{color:inherit;text-decoration:none;border-bottom:1px dashed var(--ink-3)}.eod-open:hover{color:var(--brand);border-bottom-color:var(--brand)}
 /* ---------- v28: check-out reminder bar ---------- */
 #co-bar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;background:#FDECEA;border:1px solid #F2B8B1;border-left:4px solid var(--bad);color:var(--ink);border-radius:10px;padding:10px 14px;margin:0 0 16px;font-size:14px;position:sticky;top:8px;z-index:30;box-shadow:0 2px 8px rgba(19,28,63,.08)}
 #co-bar span{color:var(--ink-2)}
@@ -1307,7 +1309,10 @@ async function openTimeEntry(opts = {}) {
     title: ed ? 'Edit time' : 'Add time',
     body: `<div class="form-grid">
       <div class="field full" ${ed ? 'hidden' : ''}><label>What was it?</label><div class="seg" style="align-self:flex-start"><button type="button" data-tt="task">Work on a task</button><button type="button" data-tt="act">Meeting or other activity</button></div></div>
-      <div class="field full" id="te-task-f"><label for="te-task">Task</label><select id="te-task" ${ed ? 'disabled' : ''}><option value="">Choose a task…</option>${tasks.map(t => `<option value="${t.id}" ${t.id === opts.taskId ? 'selected' : ''}>${esc(t.title)}${t.project ? ` · ${esc(t.project)}` : ''}${t.status === 'done' ? ' (done)' : ''}</option>`).join('')}</select></div>
+      <div class="field full" id="te-task-f"><label for="te-task">Task</label><select id="te-task" ${ed ? 'disabled' : ''}><option value="">Choose a task…</option>${ed ? '' : '<option value="__new">+ Create a new task</option>'}${tasks.map(t => `<option value="${t.id}" ${t.id === opts.taskId ? 'selected' : ''}>${esc(t.title)}${t.project ? ` · ${esc(t.project)}` : ''}${t.status === 'done' ? ' (done)' : ''}</option>`).join('')}</select></div>
+      <div class="field full te-new" hidden><label for="te-ntitle">New task name</label><input id="te-ntitle" type="text" maxlength="200" placeholder="e.g. Fix contact form on YFS website"></div>
+      <div class="field te-new" hidden><label for="te-nproj">Project</label><select id="te-nproj" data-search><option value="">No project (internal)</option>${S.projects.filter(p => p.status !== 'completed').map(p => `<option value="${p.id}">${esc(p.name)}${p.client ? ` · ${esc(p.client)}` : ''}</option>`).join('')}</select></div>
+      <div class="field te-new" hidden><label>Estimate <span class="task-sub" style="font-weight:400">(optional)</span></label>${hmField('te-nest', null)}</div>
       <div class="field" id="te-proj-f" hidden><label for="te-proj">Project <span class="task-sub" style="font-weight:400">(optional)</span></label><select id="te-proj" data-search><option value="">No project (internal)</option>${S.projects.filter(p => p.status !== 'completed').map(p => `<option value="${p.id}" ${p.id === opts.projectId ? 'selected' : ''}>${esc(p.name)}${p.client ? ` · ${esc(p.client)}` : ''}</option>`).join('')}</select></div>
       <div class="field" id="te-act-f" hidden><label for="te-act">Activity</label><input id="te-act" type="text" list="te-acts" value="${esc(opts.activity || '')}" placeholder="e.g. Client call"><datalist id="te-acts">${ACTIVITIES.map(a => `<option value="${a}">`).join('')}</datalist></div>
       <div class="field"><label for="te-date">Date</label> <input id="te-date" type="date" value="${opts.date || today}" max="${today}" ${isMgr() ? '' : `min="${addDays(today, -7)}"`}></div>
@@ -1321,15 +1326,22 @@ async function openTimeEntry(opts = {}) {
     footer: `${ed ? '<button class="btn danger" id="te-del" style="margin-right:auto">Remove</button>' : ''}<button class="btn" data-close>Cancel</button><button class="btn primary" id="te-save">${ed ? 'Save changes' : 'Add time'}</button>`,
     onMount: (root, close) => {
       let type = opts.mode === 'act' || opts.activity ? 'act' : 'task';
-      const sync = () => { $('#te-task-f', root).hidden = type !== 'task'; $('#te-act-f', root).hidden = type !== 'act'; $('#te-proj-f', root).hidden = type !== 'act'; $$('[data-tt]', root).forEach(b => b.classList.toggle('on', b.dataset.tt === type)); };
+      const sync = () => { $$('.te-new', root).forEach(x => x.hidden = type !== 'task' || $('#te-task', root).value !== '__new'); $('#te-task-f', root).hidden = type !== 'task'; $('#te-act-f', root).hidden = type !== 'act'; $('#te-proj-f', root).hidden = type !== 'act'; $$('[data-tt]', root).forEach(b => b.classList.toggle('on', b.dataset.tt === type)); };
       $$('[data-tt]', root).forEach(b => b.onclick = () => { type = b.dataset.tt; sync(); }); sync();
       const dur = () => { const a = toMin($('#te-from', root).value), b = toMin($('#te-to', root).value); $('#te-dur', root).textContent = b > a ? hm(b - a) : '—'; };
       $('#te-from', root).oninput = dur; $('#te-to', root).oninput = dur; dur();
       $('[data-close]', root).onclick = close;
       $('#te-del', root) && ($('#te-del', root).onclick = () => { close(); removeTimeEntry(ed.id); });
+      $('#te-task', root).addEventListener('change', () => { sync(); if ($('#te-task', root).value === '__new') setTimeout(() => $('#te-ntitle', root).focus(), 30); });
       $('#te-save', root).onclick = async () => {
-        const taskId = type === 'task' ? $('#te-task', root).value : null, act = type === 'act' ? $('#te-act', root).value.trim() : null;
-        if (type === 'task' && !taskId) return toast('Choose a task', 'bad');
+        let taskId = type === 'task' ? $('#te-task', root).value : null; const act = type === 'act' ? $('#te-act', root).value.trim() : null;
+        if (type === 'task' && !taskId) return toast('Choose a task, or pick “+ Create a new task”', 'bad');
+        if (taskId === '__new') {   // create the task first, then log the time against it
+          const title = $('#te-ntitle', root).value.trim(); if (!title) { $('#te-ntitle', root).focus(); return toast('Type the new task name', 'bad'); }
+          const pid = $('#te-nproj', root).value || null, pr = S.projects.find(p => p.id === pid);
+          try { const nt = await q(sb.from('tasks').insert({ title, assigned_to: S.me.id, created_by: S.me.id, project_id: pid, project: pr?.name || null, status: 'in_progress', priority: 'medium', sop_needed: false, start_date: $('#te-date', root).value || istDate(), estimate_minutes: readHM(root, 'te-nest') }).select('id').single()); taskId = nt.id; }
+          catch (e) { return toast(e.message, 'bad'); }
+        }
         if (type === 'act' && !act) return toast('Type or choose the activity, e.g. Client call', 'bad');
         const b = $('#te-save', root); b.disabled = true;
         try {
@@ -3104,18 +3116,22 @@ async function eodExtras(r) {
     q(sb.from('time_logs').select('task_id,activity,note,started_at').eq('employee_id', r.employee_id).gte('started_at', f).lte('started_at', t).order('started_at')).catch(() => []),
     q(sb.from('attendance').select('check_in,check_out').eq('employee_id', r.employee_id).eq('work_date', r.report_date).maybeSingle()).catch(() => null)
   ]);
+  const mIds = (r.tasks || []).filter(t => !t.task_id && /^act:/.test(t.key || '') && MEETING_RX.test(t.title || '')).map(t => t.key.slice(4));
+  const mins = mIds.length ? await q(sb.from('meeting_minutes').select('log_id,kind,sent_client_at,sent_internal_at').in('log_id', mIds)).catch(() => []) : [];
+  const mom = {}; mIds.forEach(id => { const m = mins.find(x => x.log_id === id); mom[id] = !m ? 'Minutes not written' : m.sent_internal_at && (m.kind !== 'client' || m.sent_client_at) ? 'Minutes sent' : 'Minutes written, not sent'; });
   const notes = {}; logs.forEach(l => { const n = (l.note || '').trim(); if (!n || !l.task_id) return; (notes[l.task_id] = notes[l.task_id] || []); n.split('\n').map(x => x.trim()).filter(Boolean).forEach(x => { if (!notes[l.task_id].includes(x)) notes[l.task_id].push(x); }); });
-  return { notes, att };
+  return { notes, att, mom };
 }
 function eodParts(r, X = {}) {
   const items = Array.isArray(r.tasks) ? r.tasks : [], tasks = items.filter(t => t.task_id), meets = items.filter(t => !t.task_id);
   const sum = a => a.reduce((s, t) => s + (t.minutes || 0), 0), tM = sum(tasks), mM = sum(meets);
   const byProj = {}; items.forEach(t => { const k = t.project || 'No project'; byProj[k] = (byProj[k] || 0) + (t.minutes || 0); });
   const done = t => (X.notes?.[t.task_id] || []).join('; ') || richPlain(t.description || '').split('\n')[0].slice(0, 160);
+  const momOf = t => !t.task_id && X.mom ? X.mom[(t.key || '').slice(4)] || '' : '';
   const who = profileOf(r.employee_id).full_name || S.me.full_name || S.me.email;
   const dateTxt = `${dayName(r.report_date)}, ${fmtDate(r.report_date)}`;
   const att = X.att ? `In ${X.att.check_in ? fmtTime(X.att.check_in) : '—'}, out ${X.att.check_out ? fmtTime(X.att.check_out) : 'not yet'}` : '';
-  return { items, tasks, meets, tM, mM, byProj, done, who, dateTxt, att, plan: toPoints(r.tomorrow), blockers: toPoints(r.blockers) };
+  return { items, tasks, meets, tM, mM, byProj, done, momOf, who, dateTxt, att, plan: toPoints(r.tomorrow), blockers: toPoints(r.blockers) };
 }
 function eodEmailText(r, X) {
   const P = eodParts(r, X), L = [];
@@ -3127,14 +3143,14 @@ function eodEmailText(r, X) {
   if (P.tasks.length) P.tasks.forEach((t, i) => { L.push(`${i + 1}. ${t.title}${t.project ? ` [${t.project}]` : ''}`, `   Status: ${t.status_label || TSTATUS[t.status] || ''} | Time today: ${hm(t.minutes || 0)}`); const d = P.done(t); if (d) L.push(`   Done: ${d}`); });
   else L.push('- None');
   L.push('');
-  if (P.meets.length) { L.push(`MEETINGS AND CALLS (${P.meets.length})`); P.meets.forEach((t, i) => L.push(`${i + 1}. ${t.title}${t.project ? ` [${t.project}]` : ''}: ${hm(t.minutes || 0)}${t.description ? ` (${richPlain(t.description).split('\n')[0].slice(0, 120)})` : ''}`)); L.push(''); }
+  if (P.meets.length) { L.push(`MEETINGS AND CALLS (${P.meets.length})`); P.meets.forEach((t, i) => L.push(`${i + 1}. ${t.title}${t.project ? ` [${t.project}]` : ''}: ${hm(t.minutes || 0)}${t.description ? ` (${richPlain(t.description).split('\n')[0].slice(0, 120)})` : ''}${P.momOf(t) ? ` – ${P.momOf(t)}` : ''}`)); L.push(''); }
   L.push('SUMMARY', richPlain(r.summary || '') || '-', '', 'BLOCKERS / HELP NEEDED', P.blockers.length ? ptsText(P.blockers) : 'None', '', 'PLAN FOR TOMORROW', ptsText(P.plan));
   return L.join('\n');
 }
 function eodEmailHTML(r, X) {
   const P = eodParts(r, X), td = 'border:1px solid #D5DBE3;padding:6px 10px;vertical-align:top;font-size:13px', th = td + ';background:#131C3F;color:#fff;text-align:left;font-weight:bold';
   const para = s => esc(richPlain(s || '')).replace(/\n/g, '<br>');
-  const rows = P.items.map(t => `<tr><td style="${td}">${esc(t.project || 'No project')}</td><td style="${td}"><b>${esc(t.title)}</b>${t.task_id ? '' : ' <i>(meeting / call)</i>'}</td><td style="${td}">${esc(t.task_id ? (t.status_label || TSTATUS[t.status] || '') : '')}</td><td style="${td};text-align:right;white-space:nowrap">${hm(t.minutes || 0)}</td><td style="${td}">${esc(t.task_id ? P.done(t) : richPlain(t.description || '').split('\n')[0])}</td></tr>`).join('');
+  const rows = P.items.map(t => `<tr><td style="${td}">${esc(t.project || 'No project')}</td><td style="${td}"><b>${esc(t.title)}</b>${t.task_id ? '' : ' <i>(meeting / call)</i>'}</td><td style="${td}">${esc(t.task_id ? (t.status_label || TSTATUS[t.status] || '') : P.momOf(t))}</td><td style="${td};text-align:right;white-space:nowrap">${hm(t.minutes || 0)}</td><td style="${td}">${esc(t.task_id ? P.done(t) : richPlain(t.description || '').split('\n')[0])}</td></tr>`).join('');
   return `<div style="font-family:Arial,sans-serif;font-size:14px;color:#1B2430">
     <p style="margin:0 0 4px"><b style="font-size:16px">EOD report: ${esc(P.who)}</b><br>${esc(P.dateTxt)}${P.att ? ` &nbsp;·&nbsp; ${esc(P.att)}` : ''}</p>
     <p style="margin:0 0 12px"><b>Time logged: ${hm(P.tM + P.mM)}</b> (tasks ${hm(P.tM)}, meetings and calls ${hm(P.mM)})${Object.keys(P.byProj).length ? `<br>By project: ${Object.entries(P.byProj).sort((a, b) => b[1] - a[1]).map(([k, m]) => `${esc(k)} ${hm(m)}`).join(' · ')}` : ''}</p>
@@ -3252,15 +3268,18 @@ VIEWS.eod = async el => {
     $('#eod-missed', body) && ($('#eod-missed', body).onclick = () => { S.eodDay = lastWork; S.eodEdit = false; route(); });
   }
   const { att, items } = await eodTodayData(day);
+  const momState = {};   // minutes for the meetings logged that day: none / saved / sent
+  { const ids = items.filter(t => t.log_id && MEETING_RX.test(t.title || '')).map(t => t.log_id);
+    if (ids.length) (await q(sb.from('meeting_minutes').select('log_id,kind,sent_client_at,sent_internal_at').in('log_id', ids)).catch(() => [])).forEach(m => { momState[m.log_id] = m.sent_internal_at && (m.kind !== 'client' || m.sent_client_at) ? 'sent' : 'saved'; }); }
   const prevIds = new Set((existing?.tasks || []).map(t => t.key || t.task_id));
   const worked = att?.check_in ? ((att.check_out ? new Date(att.check_out) : new Date()) - new Date(att.check_in)) / 36e5 : null;
   body.innerHTML = `${dayBar}<div class="grid g-2">
     <div class="card"><div class="card-h"><h2>${isToday ? 'Tasks today' : `Tasks on ${fmtShort(day)}`}</h2><span class="sub">Tasks you finished, timed, added or updated today are ticked. Untick anything that isn't today's work.</span></div><div class="card-b">
       ${items.length ? items.map((t, i) => `<label class="eod-task"><input type="checkbox" data-i="${i}" ${(existing ? prevIds.has(t.key) || (t.auto && t.last && t.last > existing.submitted_at) : t.auto) ? 'checked' : ''}>
-          <div style="flex:1;min-width:0"><div class="task-title">${esc(t.title)}</div><div class="task-sub">${esc(t.task_id ? (t.project || 'No project') : (t.project ? `Meeting · ${t.project}` : 'Logged time'))}</div>${t.description ? `<div class="task-sub eod-clamp">${esc(richPlain(t.description))}</div>` : ''}</div>
-          ${t.task_id ? `<span class="pill" style="background:${TCOLOR[t.status]}1f;color:${TCOLOR[t.status]}">${TSTATUS[t.status]}</span>` : `<span class="pill info">Meeting / activity</span>${t.log_id && t.ended ? `<button class="btn sm" type="button" data-eodmom="${t.log_id}" title="Write and send the minutes of this meeting">Minutes</button><button class="btn sm" type="button" data-eodedit="${t.log_id}">Edit</button><button class="x-btn" type="button" data-eoddel="${t.log_id}" title="Remove this entry" aria-label="Remove">${icon('trash')}</button>` : ''}`}<span class="num" style="min-width:64px;text-align:right">${t.minutes ? hm(t.minutes) : '—'}</span></label>`).join('')
+          <div style="flex:1;min-width:0"><div class="task-title">${t.task_id ? `<a href="#" class="eod-open" data-eodopen="${t.task_id}" title="Open the task to see or edit it">${esc(t.title)}</a>` : esc(t.title)}</div><div class="task-sub">${esc(t.task_id ? (t.project || 'No project') : (t.project ? `Meeting · ${t.project}` : 'Logged time'))}</div>${t.description ? `<div class="task-sub eod-clamp">${esc(richPlain(t.description))}</div>` : ''}</div>
+          ${t.task_id ? `<span class="pill" style="background:${TCOLOR[t.status]}1f;color:${TCOLOR[t.status]}">${TSTATUS[t.status]}</span>` : `<span class="pill info">Meeting / activity</span>${t.log_id && t.ended ? `<button class="btn sm" type="button" data-eodmom="${t.log_id}" title="Minutes of this meeting">${momState[t.log_id] === 'sent' ? '✓ Minutes sent' : momState[t.log_id] === 'saved' ? 'Minutes: send' : 'Add minutes'}</button><button class="btn sm" type="button" data-eodedit="${t.log_id}">Edit</button><button class="x-btn" type="button" data-eoddel="${t.log_id}" title="Remove this entry" aria-label="Remove">${icon('trash')}</button>` : ''}`}<span class="num" style="min-width:64px;text-align:right">${t.minutes ? hm(t.minutes) : '—'}</span></label>`).join('')
         : '<div class="empty">No tasks tracked today. Use the timer on the Tasks page tomorrow, and it fills this in for you. For today, describe your work in the summary.</div>'}
-      <div style="margin-top:12px"><button class="btn sm" type="button" id="eod-addtime">${icon('plus')}Add time for a meeting or call</button></div>
+      <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap"><button class="btn sm" type="button" id="eod-newtask">${icon('plus')}New task</button><button class="btn sm" type="button" id="eod-addtime">${icon('plus')}Add time for a task, meeting or call</button></div>
       <div class="task-sub" style="margin-top:10px">${att?.check_in ? `Checked in ${fmtTime(att.check_in)}${att.check_out ? ` · out ${fmtTime(att.check_out)}` : ''} · ${worked.toFixed(1)} h` : isToday ? 'Not checked in today' : 'No check-in that day'}</div>
     </div></div>
     <div class="card"><div class="card-h"><h2>${isToday ? fmtDate(today) : `${dayName(day)}, ${fmtDate(day)}`}</h2></div><div class="card-b"><div class="form-grid" style="grid-template-columns:1fr">
@@ -3272,6 +3291,8 @@ VIEWS.eod = async el => {
     </div></div></div></div>`;
   bindRich(body); bindDay();
   $('#eod-addtime').onclick = () => openTimeEntry({ mode: 'act', date: day, onSaved: () => route() });
+  $('#eod-newtask').onclick = () => openTask(null, { startDate: day });
+  $$('[data-eodopen]', body).forEach(a => a.onclick = async e => { e.preventDefault(); e.stopPropagation(); const t = await q(sb.from('tasks').select('*').eq('id', a.dataset.eodopen).maybeSingle()).catch(() => null); if (t) openTask(t); else toast('This task was removed or moved to someone else', 'bad'); });
   $$('[data-eodedit]', body).forEach(b => b.onclick = async e => { e.preventDefault(); e.stopPropagation(); const l = await q(sb.from('time_logs').select('*').eq('id', b.dataset.eodedit).maybeSingle()).catch(() => null); if (l) openTimeEntry({ entry: l, onSaved: () => route() }); });
   $$('[data-eoddel]', body).forEach(b => b.onclick = e => { e.preventDefault(); e.stopPropagation(); removeTimeEntry(b.dataset.eoddel); });
   $$('[data-eodmom]', body).forEach(b => b.onclick = async e => { e.preventDefault(); e.stopPropagation(); await openMinutesForLog(b.dataset.eodmom); });
@@ -5405,7 +5426,7 @@ Written while doing the task: ${t.title}${projName(t) ? ` (${projName(t)})` : ''
 async function openTask(task, opts = {}) {
   const isNew = !task;
   const people = S.profiles.filter(p => p.is_active);
-  const t = task || { priority: 'medium', status: opts.status || 'todo', assigned_to: S.me.id, project_id: opts.projectId || null, checklist: [] };
+  const t = task || { priority: 'medium', status: opts.status || 'todo', assigned_to: S.me.id, project_id: opts.projectId || null, checklist: [], start_date: opts.startDate || null };
   const canDelete = !isNew && (t.created_by === S.me.id || isMgr());
   const projects = S.projects.filter(p => p.status !== 'completed' || p.id === t.project_id);
   const logs = isNew ? [] : await q(sb.from('time_logs').select('*').eq('task_id', t.id).order('started_at', { ascending: false }).limit(50)).catch(() => []);
