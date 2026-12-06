@@ -719,6 +719,26 @@ body.ro .ro-lock .dialog-f .btn.primary:not(.ro-ok), body.ro .ro-lock .dialog-f 
 .sess-note{white-space:pre-line;color:var(--ink-2)}
 .sess-note.empty{color:var(--ink-3);font-style:italic}
 .rep-opts{display:flex;flex-direction:column;gap:14px}
+/* websites & subscriptions */
+.sb-tbl td{vertical-align:top}
+.sb-tbl .sb-nowrap{white-space:nowrap}
+.sb-tbl td small{font-size:12px;margin-top:2px}
+.sb-chips{display:flex;flex-wrap:wrap;gap:6px}
+.sb-chip{display:inline-flex;align-items:center;gap:4px;padding:3px 10px;border-radius:999px;background:var(--muted-soft);border:1px solid var(--line);font-size:12.5px;color:var(--ink-2);text-decoration:none;cursor:pointer;font-family:inherit;line-height:1.5}
+a.sb-chip:hover,button.sb-chip:hover{border-color:var(--brand-line);background:var(--brand-soft);color:var(--brand)}
+.sb-chip button{border:none;background:none;cursor:pointer;color:var(--ink-3);font-size:14px;line-height:1;padding:0 0 0 2px}
+.sb-chip button:hover{color:var(--bad)}
+.sb-lock{color:var(--ink-3)}
+.sb-facts{display:grid;grid-template-columns:150px 1fr;gap:12px 16px;margin:0}
+.sb-facts dt{color:var(--ink-3);font-size:13px;padding-top:1px}
+.sb-facts dd{margin:0;min-width:0;overflow-wrap:anywhere}
+.sb-facts a{color:var(--brand);font-weight:600;text-decoration:none}
+.sb-facts a:hover{text-decoration:underline}
+.sb-glance{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+.sb-glance div{border:1px solid var(--line);border-radius:10px;padding:12px 14px}
+.sb-glance span{display:block;font-size:12.5px;color:var(--ink-3)}
+.sb-glance b{display:block;font-size:22px;font-variant-numeric:tabular-nums;margin-top:2px}
+@media (max-width:700px){.sb-facts{grid-template-columns:1fr;gap:2px}.sb-facts dd{margin-bottom:10px}.sb-glance{grid-template-columns:1fr 1fr}}
 </style>
 </head>
 <body>
@@ -872,6 +892,7 @@ function statusPill(s) {
 }
 
 const ICONS = {
+  card: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 10h18M7 15h4"/>',
   home: '<path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
   leave: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>',
@@ -1100,6 +1121,7 @@ function navItems() {
     { id: 'attendance', label: 'Attendance', icon: 'clock' },
     { id: 'eod', label: 'EOD reports', icon: 'eod' },
     { id: 'clients', label: 'Clients', icon: 'clients' },
+    { id: 'subscriptions', label: 'Subscriptions', icon: 'card' },
     { id: 'team', label: 'Team', icon: 'team' },
     { id: 'insights', label: 'Insights', icon: 'spark' },
     { id: 'leads', label: 'Leads', icon: 'leads' },
@@ -1120,6 +1142,7 @@ function navItems() {
     { id: 'projects', label: m ? 'Projects' : 'My projects', icon: 'folder' },
     { id: 'eod', label: 'EOD report', icon: 'eod' },
     m && { id: 'clients', label: 'Clients', icon: 'clients' },
+    m && { id: 'subscriptions', label: 'Subscriptions', icon: 'card' },
     canLeads() && { id: 'leads', label: 'Leads', icon: 'leads' },
     { id: 'kb', label: 'Knowledge base', icon: 'book' },
     { id: 'payslips', label: 'My payslips', icon: 'wallet' },
@@ -2575,12 +2598,18 @@ VIEWS.projects = async el => {
 async function openProject(pr, prefill = {}) {
   const isNew = !pr, p = pr || { status: 'active', color: PCOLORS[S.projects.length % PCOLORS.length], owner_id: S.me.id, ...prefill };
   const clients = await loadClients();
+  const hosts = await loadHosts();   // null until update_v32 is run: the website fields stay hidden
   const pms = S.profiles.filter(x => x.is_active && (x.role === 'manager' || x.role === 'admin'));
   openModal({
     title: isNew ? 'New project' : 'Edit project',
     body: `<div class="form-grid">
       <div class="field full"><label for="pr-client">Client <span class="task-sub" style="font-weight:400">· every project belongs to a client, or is internal</span></label><div style="display:flex;gap:8px;align-items:stretch"><div style="flex:1;min-width:0"><select id="pr-client" data-search><option value="">Internal (no client)</option>${clients.filter(c => c.status !== 'past' || c.id === p.client_id).map(c => `<option value="${c.id}" ${c.id === p.client_id || (!p.client_id && p.client && c.name.toLowerCase() === String(p.client).toLowerCase()) ? 'selected' : ''}>${esc(c.name)}${c.status === 'past' ? ' (exited)' : ''}</option>`).join('')}</select></div><button class="btn sm" type="button" id="pr-newclient" title="Add a new client">${icon('plus')}New</button></div></div>
       <div class="field full"><label for="pr-name">Project name <span class="must">*</span></label><input id="pr-name" type="text" value="${esc(p.name || '')}" placeholder="e.g. YFS website redesign, YFS monthly technical support"><span class="hint" id="pr-name-hint">Name the piece of work, not the client. One client can have many projects.</span></div>
+      ${hosts ? `<div class="field"><label for="pr-plat">Website platform ${isNew ? '<span class="must">*</span>' : ''}</label><select id="pr-plat" data-nosearch><option value="">Choose…</option>${Object.entries(PLATFORMS).map(([v, l]) => `<option value="${v}" ${v === p.platform ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+      <div class="field" id="pr-host-f"><label for="pr-host">Hostinger account</label><select id="pr-host" data-nosearch>${hostOptions(hosts, p.hosting_id || '')}</select><span class="hint" id="pr-host-hint"></span></div>
+      <div class="field" id="pr-pmail-f"><label for="pr-pmail">Account email</label><input id="pr-pmail" type="email" value="${esc(p.platform_email || '')}" placeholder="Email the account is registered with"></div>
+      <div class="field" id="pr-gw-f"><label for="pr-gw">Payment gateway</label><select id="pr-gw" data-nosearch>${gwOptions(p.payment_gateway || '')}</select></div>
+      <div class="field full" id="pr-site-f"><label for="pr-site">Website address <span class="task-sub" style="font-weight:400">(optional)</span></label><input id="pr-site" type="url" value="${esc(p.site_url || '')}" placeholder="https://www.example.org"></div>` : ''}
       <div class="field"><label for="pr-owner">Project manager</label><select id="pr-owner"><option value="">None</option>${pms.map(m => `<option value="${m.id}" ${m.id === p.owner_id ? 'selected' : ''}>${esc(m.full_name || m.email)}</option>`).join('')}</select></div>
       <div class="field"><label for="pr-start">Start date</label><input id="pr-start" type="date" value="${esc(p.start_date || istDate())}"></div>
       <div class="field"><label for="pr-golive">Go-live date ${isNew || !p.live_on ? '<span class="must">*</span>' : ''}</label><input id="pr-golive" type="date" value="${esc(p.go_live_date || '')}"><span class="hint">Admins and the PM are alerted 2 days before, on the day, and every day after if it is missed.</span></div>
@@ -2600,6 +2629,22 @@ async function openProject(pr, prefill = {}) {
         const clash = cn && n && n.toLowerCase() === cn.toLowerCase();
         h.innerHTML = clash ? `<b style="color:var(--warn)">This is the client's name.</b> Name the work instead, e.g. “${esc(cn)} website” or “${esc(cn)} technical support”, so ${esc(cn)} can have several projects.` : 'Name the piece of work, not the client. One client can have many projects.'; };
       $('#pr-name', root).addEventListener('input', nameHint); $('#pr-client', root).addEventListener('change', nameHint); nameHint();
+      const draft = () => { const v = id => $(id, root)?.value.trim() || null, cid = $('#pr-client', root).value || null;
+        return { name: v('#pr-name'), client_id: cid, client: (S.clients || []).find(c => c.id === cid)?.name || null, owner_id: v('#pr-owner'), start_date: v('#pr-start'), go_live_date: v('#pr-golive'), budget_hours: v('#pr-budget'), due_date: v('#pr-due'),
+          status: v('#pr-status'), drive_url: v('#pr-drive'), description: v('#pr-desc'), platform: v('#pr-plat'), site_url: v('#pr-site'), platform_email: v('#pr-pmail'), payment_gateway: v('#pr-gw') }; };
+      if (hosts) {
+        let auto = !p.hosting_id;
+        const paintPlat = () => { const pl = $('#pr-plat', root).value, cid = $('#pr-client', root).value;
+          $('#pr-host-f', root).hidden = pl !== 'wordpress'; $('#pr-pmail-f', root).hidden = !pl || pl === 'wordpress' || pl === 'none'; $('#pr-site-f', root).hidden = !pl || pl === 'none'; $('#pr-gw-f', root).hidden = !pl || pl === 'none';
+          if (pl === 'wordpress' && auto) { const d = defaultHost(hosts, cid); $('#pr-host', root).value = d ? d.id : ''; }
+          $('#pr-host-hint', root).textContent = hostHint(hosts, $('#pr-host', root).value, cid); };
+        $('#pr-plat', root).onchange = paintPlat; $('#pr-client', root).addEventListener('change', paintPlat);
+        $('#pr-host', root).onchange = e => {
+          if (e.target.value === '__new') { const d = draft(); e.target.value = ''; close();
+            openSub(null, { kind: 'hosting', belongs_to: d.client_id ? 'client' : 'sharvii', client_id: d.client_id, onSaved: h => openProject(pr ? { ...pr, ...d, platform: 'wordpress', hosting_id: h?.id || pr.hosting_id } : null, { ...prefill, ...d, platform: 'wordpress', hosting_id: h?.id || null }) }); return; }
+          auto = false; paintPlat(); };
+        paintPlat();
+      }
       $('#pr-newclient', root).onclick = () => {
         const draft = { name: $('#pr-name', root).value };
         openClient(null, { name: prefill.client || '', onSaved: c => openProject(pr, { ...prefill, ...draft, client_id: c.id, client: c.name }) });
@@ -2617,6 +2662,10 @@ async function openProject(pr, prefill = {}) {
           go_live_date: v('#pr-golive'), budget_hours: v('#pr-budget') != null ? Number(v('#pr-budget')) : null };
         if (!isNew) row.live_on = v('#pr-live');
         if (!row.name) return toast('Enter a project name', 'bad');
+        if (hosts) { const pl = v('#pr-plat'), fixU = u => u && !/^https?:\/\//i.test(u) ? 'https://' + u : u;
+          if (isNew && !pl) { $('#pr-plat', root).focus(); return toast('Choose the website platform, or "No website"', 'bad'); }
+          Object.assign(row, { platform: pl, hosting_id: pl === 'wordpress' ? v('#pr-host') : (pl ? null : p.hosting_id || null), site_url: pl && pl !== 'none' ? fixU(v('#pr-site')) : (pl ? null : p.site_url || null), platform_email: pl && pl !== 'wordpress' && pl !== 'none' ? v('#pr-pmail') : (pl ? null : p.platform_email || null),
+            payment_gateway: pl && pl !== 'none' ? v('#pr-gw') : (pl ? null : p.payment_gateway || null) }); }
         if (isNew && !row.go_live_date) { $('#pr-golive', root).focus(); return toast('Go-live date is required for new projects', 'bad'); }
         if (!isNew && !row.go_live_date && p.go_live_date && !row.live_on) return toast('Keep a go-live date until the project is live', 'bad');
         if (row.go_live_date && row.start_date && row.go_live_date < row.start_date) return toast('Go-live date cannot be before the start date', 'bad');
@@ -2816,12 +2865,13 @@ VIEWS.project = async (el, id) => {
       </div>
       <div class="right"><span class="pill ${pc}">${pl}</span>${pr.drive_url ? `<a class="btn" href="${esc(pr.drive_url)}" target="_blank" rel="noopener">📁 Drive folder</a>` : ''}${isMgr() && !pr.live_on && pr.status !== 'completed' ? `<button class="btn ok" id="pv-live">🚀 Mark as live</button>` : ''}${canSeeAll() ? `<button class="btn ro-ok" id="pv-report">${icon('download')}Report</button>` : ''}${isMgr() ? '<button class="btn" id="pv-move" title="Move tasks into another project">Move tasks</button><button class="btn" id="pv-edit">Edit project</button>' : ''}${isAdmin() ? '<button class="btn" id="pv-merge" title="Merge this duplicate project into another">Merge</button>' : ''}${isAdmin() ? `<button class="btn danger" id="pv-del" title="Delete project">${icon('trash')}</button>` : ''}<button class="btn primary" id="pv-add">${icon('plus')}Add task</button></div>
     </div>
-    <div class="tabs" role="tablist">${[['overview', 'Overview'], ['board', 'Board'], ['list', 'List'], ['timeline', 'Timeline'], ['log', 'Work log'], ['mom', 'Meetings']].map(([v, l]) => `<button data-pv="${v}" class="${view === v ? 'on' : ''}">${l}</button>`).join('')}</div>
-    ${view !== 'overview' ? `<div class="toolbar"><div class="field" style="min-width:200px"><label for="pv-who">Assignee</label><select id="pv-who"><option value="">Everyone</option>${st.people.map(p => `<option value="${p.id}" ${who === p.id ? 'selected' : ''}>${esc(p.full_name || p.email)}</option>`).join('')}</select></div></div>` : ''}
+    <div class="tabs" role="tablist">${[['overview', 'Overview'], ['board', 'Board'], ['list', 'List'], ['timeline', 'Timeline'], ['log', 'Work log'], ['mom', 'Meetings'], ['site', 'Website']].map(([v, l]) => `<button data-pv="${v}" class="${view === v ? 'on' : ''}">${l}</button>`).join('')}</div>
+    ${view !== 'overview' && view !== 'site' ? `<div class="toolbar"><div class="field" style="min-width:200px"><label for="pv-who">Assignee</label><select id="pv-who"><option value="">Everyone</option>${st.people.map(p => `<option value="${p.id}" ${who === p.id ? 'selected' : ''}>${esc(p.full_name || p.email)}</option>`).join('')}</select></div></div>` : ''}
     ${view === 'overview' ? overview()
     : view === 'timeline' ? timeline()
     : view === 'log' ? worklog()
     : view === 'mom' ? '<div id="pv-mom"><div class="loading">Loading…</div></div>'
+    : view === 'site' ? '<div id="pv-site"><div class="loading">Loading…</div></div>'
     : view === 'board' ? `<div class="board">${Object.entries(TSTATUS).map(([s, label]) => { const ts = shown.filter(t => t.status === s);
         return `<div class="col" data-col="${s}"><div class="col-h"><span class="dot" style="background:${TCOLOR[s]}"></span>${label} <span class="n">${ts.length}</span><button class="btn sm" data-add="${s}" aria-label="Add task to ${label}">${icon('plus')}</button></div>${ts.map(tcard).join('')}</div>`; }).join('')}</div>
       <p class="muted" style="font-size:13px">Drag cards between columns to change status, or click a card to open it.</p>`
@@ -2832,6 +2882,7 @@ VIEWS.project = async (el, id) => {
 
   $('#pv-edit') && ($('#pv-edit').onclick = () => openProject(pr));
   if (view === 'mom' && $('#pv-mom')) minutesList($('#pv-mom'), { projectId: id });
+  if (view === 'site' && $('#pv-site')) projectSiteTab($('#pv-site'), pr);
   $('#pv-report') && ($('#pv-report').onclick = () => openEffortReport({ title: pr.name, clientName: pr.client || 'Internal', projects: [pr] }));
   $('#pv-live') && ($('#pv-live').onclick = () => markLive(pr));
   $$('[data-snote]', el).forEach(b => b.onclick = () => openSessionNote([...logs, ...meetLogs].find(l => l.id === b.dataset.snote)));
@@ -3918,7 +3969,7 @@ async function refreshBell() {
 function paintBell() {
   const p = $('#bell-pop'); if (!p) return;
   const notes = S.notes || [], bdays = S.bdays || [];
-  const ico = k => k === 'task_assigned' ? icon('tasks') : k === 'payslip' ? icon('wallet') : k === 'go_live_missed' ? '⚠️' : k === 'go_live_due' ? '⏰' : k === 'checkout_reminder' ? '🕖' : k === 'go_live_done' ? '🚀' : icon('folder');
+  const ico = k => k === 'task_assigned' ? icon('tasks') : k === 'payslip' ? icon('wallet') : k === 'go_live_missed' ? '⚠️' : k === 'go_live_due' ? '⏰' : k === 'checkout_reminder' ? '🕖' : k === 'renewal_due' ? '🔁' : k === 'go_live_done' ? '🚀' : icon('folder');
   p.innerHTML = `<div class="bell-h"><b>Notifications</b>${notes.some(n => !n.read_at) ? '<button class="btn link" id="bell-all">Mark all read</button>' : ''}</div>
     ${bdays.length ? `<div class="bell-sec">🎂 Birthdays</div>${bdays.map(b => `<div class="bell-item bday${b.days_away === 0 ? ' unread' : ''}"><span class="avatar sm">${esc(initials(b.full_name))}</span><div><b>${esc(b.full_name)}</b><div class="task-sub">${b.days_away === 0 ? 'Today! Wish them a happy birthday 🎉' : b.days_away === 1 ? 'Tomorrow' : `${dObj(b.birthday).toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'short' })}`}</div></div></div>`).join('')}` : ''}
     <div class="bell-sec">Updates</div>
@@ -4610,6 +4661,366 @@ function invSettingsTab(body, B) {
   };
 }
 
+/* =====================================================================
+   Websites & subscriptions
+   · each project has a website setup (platform, hosting account, domain)
+   · one list of paid plugins, hosting, domains and tools
+   · Sharvii's own costs and client costs are kept apart
+   · passwords are never stored: only WHERE the password is kept
+   ===================================================================== */
+const PLATFORMS = { wordpress: 'WordPress', wix: 'Wix', zoho: 'Zoho Sites', shopify: 'Shopify', webflow: 'Webflow', custom: 'Custom code', other: 'Other', none: 'No website (support, SEO or other work)' };
+const PGATEWAYS = { none: 'None', razorpay: 'Razorpay', payu: 'PayU', ccavenue: 'CCAvenue', cashfree: 'Cashfree', instamojo: 'Instamojo', phonepe: 'PhonePe', paytm: 'Paytm', stripe: 'Stripe', paypal: 'PayPal', other: 'Other' };
+const gwOptions = cur => `<option value="">Not sure yet</option>${Object.entries(PGATEWAYS).map(([v, l]) => `<option value="${v}" ${v === cur ? 'selected' : ''}>${l}</option>`).join('')}`;
+const SKIND = { hosting: 'Hosting', plugin: 'Plugin', theme: 'Theme', domain: 'Domain', email: 'Email', tool: 'Tool / app', other: 'Other' };
+const SKIND_ORDER = Object.keys(SKIND);
+const SCYCLE = { monthly: 'Monthly', yearly: 'Yearly', lifetime: 'Lifetime', one_time: 'One-time' };
+const SCYC_SHORT = { monthly: '/mo', yearly: '/yr', lifetime: ' once', one_time: ' once' };
+const SSTAT = { active: ['ok', 'Active'], to_verify: ['warn', 'To verify'], cancelled: ['muted', 'Cancelled'] };
+const canCost = () => isAdmin() || isObs();                  // costs: Umesh sir, Mounika, and Aashish (view only)
+const canEditSubs = () => isMgr() && !isObs();
+const subMissing = e => /subscription|platform|hosting_id/i.test(e?.message || '') && /exist|schema cache|relation|column/i.test(e?.message || '');
+const subSetupNote = '<div class="card empty">Websites & subscriptions are almost ready. Ask an admin to run <b>update_v32.sql</b> in Supabase.</div>';
+const dmy = d => d ? dObj(d).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : '—';
+const hostOf = u => { try { return new URL(u).host.replace(/^www\./, ''); } catch { return ''; } };
+const perYear = (s, amt) => amt == null || s.status === 'cancelled' ? 0 : s.cycle === 'monthly' ? amt * 12 : s.cycle === 'yearly' ? amt : 0;
+const nextRenew = (d, cycle) => { if (!d) return null; const x = dObj(d); if (cycle === 'monthly') x.setMonth(x.getMonth() + 1); else x.setFullYear(x.getFullYear() + 1); return ymd(x); };
+const subName = (s, clientName) => clientName ? s.name.replace(new RegExp(`\\s+[–-]\\s+${clientName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i'), '') : s.name;
+function renewInfo(s, today = istDate()) {
+  if (s.status === 'cancelled') return { cls: 'muted', txt: 'Cancelled', sub: '' };
+  if (s.cycle === 'lifetime' || s.cycle === 'one_time') return { cls: 'muted', txt: SCYCLE[s.cycle], sub: 'no renewal' };
+  if (!s.renews_on) return { cls: 'muted', txt: 'No date', sub: 'add the renewal date', none: true };
+  const d = daysBetween(today, s.renews_on);
+  if (d < 0) return { cls: 'bad', txt: `Overdue ${-d}d`, sub: dmy(s.renews_on), d };
+  if (d === 0) return { cls: 'bad', txt: 'Today', sub: dmy(s.renews_on), d };
+  if (d <= 7) return { cls: 'bad', txt: `In ${d} day${d === 1 ? '' : 's'}`, sub: dmy(s.renews_on), d };
+  if (d <= 30) return { cls: 'warn', txt: `In ${d} days`, sub: dmy(s.renews_on), d };
+  return { cls: '', txt: dmy(s.renews_on), sub: `in ${d} days`, d, plain: true };
+}
+const renewCell = r => r.plain ? `<span class="sb-date">${esc(r.txt)}</span><small class="task-sub" style="display:block">${esc(r.sub)}</small>`
+  : `<span class="pill ${r.cls}">${esc(r.txt)}</span>${r.sub ? `<small class="task-sub" style="display:block;margin-top:3px">${esc(r.sub)}</small>` : ''}`;
+const costCell = (s, amt) => amt == null ? '<span class="task-sub">—</span>' : `<b>${inr0(amt)}</b><span class="task-sub">${SCYC_SHORT[s.cycle] || ''}</span>${s.cycle === 'monthly' ? `<small class="task-sub" style="display:block">${inr0(amt * 12)} a year</small>` : ''}`;
+const acctCell = s => `${s.registered_email ? `<span>${esc(s.registered_email)}</span>` : '<span class="task-sub">Email not added</span>'}${s.password_kept ? `<small class="task-sub sb-lock" style="display:block">🔒 ${esc(s.password_kept)}</small>` : ''}`;
+// never let a password into the Hub
+const looksLikePassword = v => !!v && v.length >= 6 && !/\s|→|->|\/|bitwarden|1password|lastpass|keeper|dashlane|manager|vault|ask|with|google|chrome|sheet|drive|notion|umesh|mounika|prabhu/i.test(v) && /[A-Za-z]/.test(v) && /[\d\W_]/.test(v);
+const passwordInText = v => /\b(pwd|passw(or)?d|pass|pw)\s*[:=-]\s*\S{4,}/i.test(v || '');
+
+async function loadSubs() {
+  const [subs, links, costs] = await Promise.all([
+    allRows(() => sb.from('subscriptions').select('*').order('name')),
+    allRows(() => sb.from('subscription_projects').select('*')),
+    canCost() ? allRows(() => sb.from('subscription_costs').select('*')).catch(() => []) : []
+  ]);
+  return { subs, links, cost: new Map(costs.map(c => [c.subscription_id, c.amount == null ? null : Number(c.amount)])) };
+}
+
+/* ---------- Subscriptions page ---------- */
+VIEWS.subscriptions = async el => {
+  if (!isMgr() && !isObs()) { el.innerHTML = '<div class="card empty">Ask your project manager about the plugins and services used on your projects. They are on each project, under Website.</div>'; return; }
+  let D; try { D = await loadSubs(); } catch (e) { if (subMissing(e)) { el.innerHTML = subSetupNote; return; } throw e; }
+  if (isAdmin()) sb.rpc('check_renewals').then(() => {}, () => {});
+  const clients = await loadClients().catch(() => []), projs = S.projects || [], today = istDate();
+  const cName = id => clients.find(c => c.id === id)?.name || '';
+  const pName = id => projs.find(p => p.id === id)?.name;
+  const tab = S.subTab || 'sharvii', f = S.subFilter || 'live', qv = (S.subQ || '').toLowerCase();
+  const live = D.subs.filter(s => s.status !== 'cancelled');
+  const match = s => (f === 'live' ? s.status !== 'cancelled' : f === 'all' ? true : s.status === f)
+    && (!qv || [s.name, s.plan, s.registered_email, s.sites, cName(s.client_id), ...D.links.filter(l => l.subscription_id === s.id).map(l => pName(l.project_id))].join(' ').toLowerCase().includes(qv));
+  const used = s => { const ps = D.links.filter(l => l.subscription_id === s.id).map(l => projs.find(p => p.id === l.project_id)).filter(Boolean);
+    return ps.length ? ps.map(p => `<a class="sb-chip" href="#/project/${p.id}">${esc(p.name)}</a>`).join('') : s.sites ? `<span class="task-sub">${esc(s.sites)}</span>` : '<span class="task-sub">—</span>'; };
+  const amt = s => D.cost.get(s.id) ?? null;
+  const own = live.filter(s => s.belongs_to === 'sharvii'), forClients = live.filter(s => s.belongs_to === 'client');
+  const sum = list => list.reduce((t, s) => t + perYear(s, amt(s)), 0);
+  const soon = list => list.filter(s => { const r = renewInfo(s, today); return r.d != null && r.d <= 30; }).length;
+  const missingCost = list => list.filter(s => (s.cycle === 'monthly' || s.cycle === 'yearly') && amt(s) == null).length;
+  const cc = canCost();
+  const statBlock = tab === 'sharvii' ? `<div class="stats">
+      ${cc ? `<div class="stat"><span>Sharvii spend per month</span><b>${inr0(sum(own) / 12)}</b><small>average, all plans</small></div>
+      <div class="stat"><span>Sharvii spend per year</span><b>${inr0(sum(own))}</b><small>${missingCost(own) ? `${missingCost(own)} item${missingCost(own) === 1 ? '' : 's'} without a cost yet` : 'all costs added'}</small></div>` : ''}
+      <div class="stat"><span>Renewing in 30 days</span><b class="${soon(own) ? 'overdue' : ''}">${soon(own)}</b><small>including overdue</small></div>
+      <div class="stat"><span>To verify</span><b>${own.filter(s => s.status === 'to_verify').length}</b><small>of ${own.length} subscriptions</small></div></div>`
+    : tab === 'clients' ? `<div class="stats">
+      ${cc ? `<div class="stat"><span>To bill clients per year</span><b>${inr0(sum(forClients.filter(s => s.paid_by === 'sharvii')))}</b><small>Sharvii pays, then invoices</small></div>
+      <div class="stat"><span>Paid directly by clients</span><b>${inr0(sum(forClients.filter(s => s.paid_by === 'client')))}</b><small>per year, for reference</small></div>` : ''}
+      <div class="stat"><span>Renewing in 30 days</span><b class="${soon(forClients) ? 'overdue' : ''}">${soon(forClients)}</b><small>including overdue</small></div>
+      <div class="stat"><span>To verify</span><b>${forClients.filter(s => s.status === 'to_verify').length}</b><small>of ${forClients.length} client items</small></div></div>` : '';
+
+  el.innerHTML = `<div class="tabs">${[['sharvii', 'Sharvii subscriptions'], ['clients', 'Client websites'], ['renewals', 'Renewal calendar']].map(([v, l]) => `<button data-st="${v}" class="${tab === v ? 'on' : ''}">${l}</button>`).join('')}</div>
+    ${tab === 'renewals' ? '' : `<div class="toolbar">
+      <div class="field" style="min-width:240px"><label for="sb-q">Search</label><input id="sb-q" type="search" placeholder="Plugin, client, project or email" value="${esc(S.subQ || '')}"></div>
+      <div class="field"><label>Show</label><div class="seg">${[['live', 'Current'], ['to_verify', 'To verify'], ['cancelled', 'Cancelled'], ['all', 'All']].map(([v, l]) => `<button data-sf="${v}" class="${f === v ? 'on' : ''}">${l}</button>`).join('')}</div></div>
+      <div class="grow"></div>${canEditSubs() ? `<button class="btn primary" id="sb-new">${icon('plus')}${tab === 'sharvii' ? 'Add subscription' : 'Add client item'}</button>` : ''}</div>`}
+    ${statBlock}<div id="sb-body"></div>
+    <p class="muted" style="font-size:13px;margin-top:12px">🔒 Passwords are never kept in the Hub, only where to find them. ${cc ? 'Costs are visible only to Umesh sir and Mounika.' : ''}</p>`;
+  const body = $('#sb-body');
+  const head = (cols) => `<thead><tr>${cols.map(c => `<th${/Cost|Renews/.test(c) ? ' class="sb-nowrap"' : ''}>${c}</th>`).join('')}</tr></thead>`;
+
+  if (tab === 'sharvii') {
+    const rows = own.concat(D.subs.filter(s => s.belongs_to === 'sharvii' && s.status === 'cancelled')).filter(match);
+    const groups = SKIND_ORDER.map(k => [k, rows.filter(s => s.kind === k)]).filter(([, l]) => l.length);
+    const cols = ['Subscription', 'Plan', 'Account', 'Used on', 'Renews', ...(cc ? ['Cost'] : []), 'Status'];
+    body.innerHTML = `<div class="card"><div class="table-wrap"><table class="pg-tbl sb-tbl">${head(cols)}<tbody>
+      ${groups.map(([k, l]) => `<tr class="grp"><td colspan="${cols.length}"><div class="grp-in"><b>${SKIND[k]}</b><span class="grp-meta">${l.length} item${l.length === 1 ? '' : 's'}${cc && sum(l) ? ` · <b>${inr0(sum(l))}</b> a year` : ''}</span></div></td></tr>
+        ${l.map(s => subRow(s, cols)).join('')}`).join('') || `<tr><td colspan="${cols.length}" class="empty">${D.subs.length ? 'Nothing matches.' : 'No subscriptions yet.'}</td></tr>`}
+    </tbody></table></div></div>`;
+  } else if (tab === 'clients') {
+    const rows = D.subs.filter(s => s.belongs_to === 'client').filter(match);
+    const ids = [...new Set(rows.map(s => s.client_id || ''))].sort((a, b) => (cName(a) || '~').localeCompare(cName(b) || '~'));
+    const cols = ['Item', 'Used on', 'Account', 'Paid by', 'Renews', ...(cc ? ['Cost'] : []), 'Status'];
+    body.innerHTML = `<div class="card"><div class="table-wrap"><table class="pg-tbl sb-tbl">${head(cols)}<tbody>
+      ${ids.map(cid => { const l = rows.filter(s => (s.client_id || '') === cid).sort((a, b) => SKIND_ORDER.indexOf(a.kind) - SKIND_ORDER.indexOf(b.kind) || a.name.localeCompare(b.name));
+        const bill = sum(l.filter(s => s.paid_by === 'sharvii')), direct = sum(l.filter(s => s.paid_by === 'client')), cl = clients.find(c => c.id === cid);
+        return `<tr class="grp"><td colspan="${cols.length}"><div class="grp-in"><b>${cid ? (canSeeAll() ? `<a class="plink" href="#/clients/${cid}">${esc(cName(cid))}</a>` : esc(cName(cid))) : 'Not linked to a client'}</b>${cl?.status === 'past' ? exitedPill(cl) : ''}
+          <span class="grp-meta">${l.length} item${l.length === 1 ? '' : 's'}${cc && bill ? ` · to bill <b>${inr0(bill)}</b> a year` : ''}${cc && direct ? ` · client pays <b>${inr0(direct)}</b> a year` : ''}</span></div></td></tr>
+          ${l.map(s => subRow(s, cols, cName(cid))).join('')}`; }).join('') || `<tr><td colspan="${cols.length}" class="empty">${D.subs.some(s => s.belongs_to === 'client') ? 'Nothing matches.' : 'No client items yet.'}</td></tr>`}
+    </tbody></table></div></div>`;
+  } else {
+    const dated = live.filter(s => (s.cycle === 'monthly' || s.cycle === 'yearly') && s.renews_on).sort((a, b) => a.renews_on.localeCompare(b.renews_on));
+    const undated = live.filter(s => (s.cycle === 'monthly' || s.cycle === 'yearly') && !s.renews_on);
+    const bucket = (title, list, note) => list.length ? `<tr class="grp"><td colspan="${cc ? 7 : 6}"><div class="grp-in"><b>${title}</b><span class="grp-meta">${list.length}${note ? ` · ${note}` : ''}</span></div></td></tr>${list.map(s => { const r = renewInfo(s, today);
+      return `<tr data-sub="${s.id}" style="cursor:pointer"><td>${renewCell(r)}</td><td><b>${esc(s.name)}</b><small class="task-sub" style="display:block">${SKIND[s.kind]}${s.plan ? ` · ${esc(s.plan)}` : ''} · ${SCYCLE[s.cycle]}</small></td>
+        <td>${s.belongs_to === 'sharvii' ? '<span class="pill info">Sharvii</span>' : `<span class="pill muted">${esc(cName(s.client_id) || 'Client')}</span>`}</td><td>${acctCell(s)}</td><td>${s.auto_renew === true ? 'Auto-renews' : s.auto_renew === false ? '<b>Renew by hand</b>' : '<span class="task-sub">Not sure</span>'}</td>
+        ${cc ? `<td class="num">${costCell(s, amt(s))}</td>` : ''}<td style="text-align:right">${canEditSubs() && !r.none ? `<button class="btn sm" data-renewed="${s.id}" title="Moves the date to the next ${s.cycle === 'monthly' ? 'month' : 'year'}">✓ Renewed</button>` : ''}</td></tr>`; }).join('')}` : '';
+    const overdue = dated.filter(s => s.renews_on < today), next30 = dated.filter(s => s.renews_on >= today && s.renews_on <= addDays(today, 30)), next90 = dated.filter(s => s.renews_on > addDays(today, 30) && s.renews_on <= addDays(today, 90)), later = dated.filter(s => s.renews_on > addDays(today, 90));
+    body.innerHTML = `<div class="card"><div class="table-wrap"><table class="pg-tbl sb-tbl">${head(['Renews', 'Item', 'For', 'Account', 'Renewal', ...(cc ? ['Cost'] : []), ''])}<tbody>
+      ${bucket('Overdue', overdue, 'renew or mark renewed')}${bucket('Next 30 days', next30)}${bucket('In 1 to 3 months', next90)}${bucket('Later', later)}
+      ${undated.length ? `<tr class="grp"><td colspan="${cc ? 7 : 6}"><div class="grp-in"><b>No renewal date yet</b><span class="grp-meta">${undated.length} · open each one and add the date from the vendor account</span></div></td></tr>
+        <tr><td colspan="${cc ? 7 : 6}"><div class="sb-chips">${undated.map(s => `<button class="sb-chip" data-sub="${s.id}">${esc(s.name)}</button>`).join('')}</div></td></tr>` : ''}
+      ${dated.length || undated.length ? '' : `<tr><td colspan="${cc ? 7 : 6}" class="empty">No renewals to track yet.</td></tr>`}
+    </tbody></table></div></div>
+    <p class="muted" style="font-size:13px;margin-top:10px">Admins get a notification 30, 15, 7 and 1 day before each renewal, on the day, and when it is overdue.</p>`;
+  }
+
+  function subRow(s, cols, clientName) {
+    const r = renewInfo(s, today), [sc, sl] = SSTAT[s.status] || SSTAT.active, cell = {
+      Subscription: `<b>${esc(s.name)}</b>${s.vendor_url ? `<small class="task-sub" style="display:block">${esc(hostOf(s.vendor_url))}</small>` : ''}`,
+      Item: `<b>${esc(subName(s, clientName))}</b><small class="task-sub" style="display:block">${SKIND[s.kind]}${s.plan ? ` · ${esc(s.plan)}` : ''}</small>`,
+      Plan: `${esc(s.plan || '—')}<small class="task-sub" style="display:block">${SCYCLE[s.cycle]}${s.seats != null ? ` · ${s.seats} ${s.kind === 'hosting' ? 'sites' : 'seats'}` : ''}</small>`,
+      Account: acctCell(s), 'Used on': `<div class="sb-chips">${used(s)}</div>`,
+      'Paid by': s.paid_by === 'sharvii' ? '<span>Sharvii</span><small class="task-sub" style="display:block">bill to client</small>' : '<span>Client</span><small class="task-sub" style="display:block">pays directly</small>',
+      Renews: renewCell(r), Cost: costCell(s, amt(s)), Status: `<span class="pill ${sc}">${sl}</span>` };
+    return `<tr data-sub="${s.id}" style="cursor:pointer">${cols.map(c => `<td${c === 'Cost' ? ' class="num sb-nowrap"' : c === 'Renews' ? ' class="sb-nowrap"' : ''}>${cell[c]}</td>`).join('')}</tr>`;
+  }
+
+  $$('[data-st]', el).forEach(b => b.onclick = () => { S.subTab = b.dataset.st; route(); });
+  $$('[data-sf]', el).forEach(b => b.onclick = () => { S.subFilter = b.dataset.sf; route(); });
+  $('#sb-q') && ($('#sb-q').onkeydown = e => { if (e.key === 'Enter') { S.subQ = e.target.value.trim(); route(); } });
+  $('#sb-q') && ($('#sb-q').onsearch = e => { S.subQ = e.target.value.trim(); route(); });
+  $('#sb-new') && ($('#sb-new').onclick = () => openSub(null, { belongs_to: tab === 'sharvii' ? 'sharvii' : 'client', kind: tab === 'sharvii' ? 'tool' : 'plugin' }));
+  $$('[data-sub]', el).forEach(r => r.onclick = e => { if (e.target.closest('a,[data-renewed]')) return; openSub(D.subs.find(s => s.id === r.dataset.sub)); });
+  $$('[data-renewed]', el).forEach(b => b.onclick = e => { e.stopPropagation(); markRenewed(D.subs.find(s => s.id === b.dataset.renewed)); });
+};
+
+async function markRenewed(s, after) {
+  const nx = nextRenew(s.renews_on, s.cycle);
+  if (!confirm(`Mark ${s.name} as renewed?\nNext renewal: ${dmy(nx)}`)) return;
+  try { await q(sb.from('subscriptions').update({ renews_on: nx, status: s.status === 'cancelled' ? 'active' : s.status }).eq('id', s.id)); toast(`Next renewal ${dmy(nx)}`); after ? after() : route(); }
+  catch (e) { toast(e.message, 'bad'); }
+}
+
+/* ---------- Add / edit a subscription ---------- */
+async function openSub(s, o = {}) {
+  const isNew = !s?.id, m = canEditSubs(), a = isAdmin() && !isObs(), ro = isObs() || (!isNew && !m && s.created_by !== S.me.id);
+  const x = s ? { ...s } : { kind: o.kind || 'plugin', belongs_to: m ? (o.belongs_to || 'client') : 'client', client_id: o.client_id || null, paid_by: 'sharvii', cycle: o.kind === 'tool' ? 'monthly' : 'yearly', status: 'active' };
+  const clients = (await loadClients().catch(() => [])).filter(c => c.status !== 'past' || c.id === x.client_id);
+  const linked = isNew ? (o.project_id ? [o.project_id] : []) : (await q(sb.from('subscription_projects').select('project_id').eq('subscription_id', x.id)).catch(() => [])).map(r => r.project_id);
+  const amt = canCost() && !isNew ? ((await q(sb.from('subscription_costs').select('amount').eq('subscription_id', x.id).maybeSingle()).catch(() => null))?.amount ?? '') : '';
+  const projs = (S.projects || []).filter(p => p.status !== 'completed' || linked.includes(p.id));
+  let chosen = [...linked];
+  const opt = (obj, cur) => Object.entries(obj).map(([v, l]) => `<option value="${v}" ${v === cur ? 'selected' : ''}>${l}</option>`).join('');
+  openModal({ title: isNew ? (x.kind === 'hosting' ? 'Add a hosting account' : 'Add a paid item') : x.name, wide: true,
+    body: `<div class="${ro ? 'ro-lock' : ''}"><div class="form-grid">
+      <div class="field full"><label for="su-name">Name <span class="must">*</span></label><input id="su-name" type="text" value="${esc(x.name || '')}" placeholder="${x.kind === 'hosting' ? 'e.g. Hostinger – Naik' : 'e.g. Elementor Pro, Yoast SEO Premium, sharvii.com domain'}"></div>
+      <div class="field"><label for="su-kind">Type</label><select id="su-kind" data-nosearch>${opt(SKIND, x.kind)}</select></div>
+      <div class="field"><label for="su-status">Status</label><select id="su-status" data-nosearch>${Object.entries(SSTAT).map(([v, [, l]]) => `<option value="${v}" ${v === x.status ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+      ${m ? `<div class="field full"><label>Whose is it?</label><div class="seg" style="align-self:flex-start"><button type="button" data-sbel="sharvii" class="${x.belongs_to === 'sharvii' ? 'on' : ''}">Sharvii's own</button><button type="button" data-sbel="client" class="${x.belongs_to === 'client' ? 'on' : ''}">For a client's website</button></div></div>` : ''}
+      <div class="field su-cl"><label for="su-client">Client</label><select id="su-client"><option value="">Choose a client…</option>${clients.map(c => `<option value="${c.id}" ${c.id === x.client_id ? 'selected' : ''}>${esc(c.name)}${c.status === 'past' ? ' (exited)' : ''}</option>`).join('')}</select></div>
+      <div class="field su-cl"><label for="su-paid">Who pays the vendor?</label><select id="su-paid" data-nosearch><option value="sharvii" ${x.paid_by !== 'client' ? 'selected' : ''}>Sharvii pays, then bills the client</option><option value="client" ${x.paid_by === 'client' ? 'selected' : ''}>The client pays directly</option></select></div>
+      <div class="field"><label for="su-plan">Plan</label><input id="su-plan" type="text" value="${esc(x.plan || '')}" placeholder="e.g. Cloud Startup, Essential, 1 site"></div>
+      <div class="field"><label for="su-cycle">Billing</label><select id="su-cycle" data-nosearch>${opt(SCYCLE, x.cycle)}</select></div>
+      <div class="field su-rn"><label for="su-renew">Next renewal date</label><input id="su-renew" type="date" value="${esc(x.renews_on || '')}"></div>
+      <div class="field su-rn"><label for="su-auto">Auto-renew</label><select id="su-auto" data-nosearch><option value="">Not sure</option><option value="yes" ${x.auto_renew === true ? 'selected' : ''}>Yes, it renews by itself</option><option value="no" ${x.auto_renew === false ? 'selected' : ''}>No, we renew by hand</option></select></div>
+      ${a || (canCost() && !isNew) ? `<div class="field"><label for="su-cost">Cost (₹) <span class="task-sub" style="font-weight:400" id="su-cost-per"></span></label><input id="su-cost" type="number" min="0" step="1" value="${amt ?? ''}" placeholder="e.g. 4999" ${a ? '' : 'disabled'}><span class="hint">Only Umesh sir and Mounika see costs.</span></div>` : ''}
+      <div class="field"><label for="su-seats">${x.kind === 'hosting' ? 'Sites on it' : 'Seats / sites allowed'}</label><input id="su-seats" type="number" min="0" step="1" value="${x.seats ?? ''}"></div>
+      <div class="field"><label for="su-email">Registered email</label><input id="su-email" type="email" value="${esc(x.registered_email || '')}" placeholder="mounika@sharvii.com"></div>
+      <div class="field"><label for="su-pwd">Where the password is kept</label><input id="su-pwd" type="text" value="${esc(x.password_kept || '')}" placeholder="e.g. Bitwarden → Sharvii, ask Mounika" autocomplete="off"><span class="hint">🔒 Never type the password itself.</span></div>
+      <div class="field full"><label for="su-url">Manage or renew at</label><input id="su-url" type="url" value="${esc(x.vendor_url || '')}" placeholder="https://hpanel.hostinger.com"></div>
+      <div class="field full"><label>Used on projects</label><div class="sb-chips" id="su-chips"></div>
+        ${ro ? '' : `<select id="su-addp" style="margin-top:8px"><option value="">Add a project…</option>${projs.map(p => `<option value="${p.id}">${esc(p.name)}${p.client ? ` · ${esc(p.client)}` : ''}</option>`).join('')}</select>`}
+        ${x.sites ? `<span class="hint">From the tracker: ${esc(x.sites)}. Link the matching projects above.</span>` : ''}</div>
+      <div class="field full"><label for="su-notes">Notes</label><textarea id="su-notes" rows="2" placeholder="Licence key location, who to contact, anything useful">${esc(x.notes || '')}</textarea></div>
+    </div></div>`,
+    footer: ro ? '<button class="btn" data-close>Close</button>'
+      : `${!isNew && a ? '<button class="btn danger" id="su-del" style="margin-right:auto">Delete</button>' : '<span style="margin-right:auto"></span>'}${!isNew && m && x.renews_on && (x.cycle === 'monthly' || x.cycle === 'yearly') ? '<button class="btn" id="su-renewed">✓ Renewed</button>' : ''}<button class="btn" data-close>Cancel</button><button class="btn primary" id="su-save">${isNew ? 'Add' : 'Save'}</button>`,
+    onMount: (root, close) => {
+      $('[data-close]', root).onclick = close;
+      if (ro) roLock(root);
+      let belongs = x.belongs_to;
+      const paint = () => { $$('.su-cl', root).forEach(f => f.hidden = belongs !== 'client'); const cyc = $('#su-cycle', root).value, rec = cyc === 'monthly' || cyc === 'yearly';
+        $$('.su-rn', root).forEach(f => f.hidden = !rec); const per = $('#su-cost-per', root); if (per) per.textContent = cyc === 'monthly' ? 'per month' : cyc === 'yearly' ? 'per year' : 'one payment';
+        $$('[data-sbel]', root).forEach(b => b.classList.toggle('on', b.dataset.sbel === belongs)); };
+      const chips = () => { $('#su-chips', root).innerHTML = chosen.map(id => { const p = (S.projects || []).find(z => z.id === id); return `<span class="sb-chip">${esc(p?.name || 'Project')}${ro ? '' : `<button type="button" data-unp="${id}" aria-label="Remove">×</button>`}</span>`; }).join('') || '<span class="task-sub">Not linked to a project yet.</span>';
+        $$('[data-unp]', root).forEach(b => b.onclick = () => { chosen = chosen.filter(i => i !== b.dataset.unp); chips(); }); };
+      $$('[data-sbel]', root).forEach(b => b.onclick = () => { belongs = b.dataset.sbel; paint(); });
+      $('#su-cycle', root).onchange = paint;
+      $('#su-addp', root) && ($('#su-addp', root).onchange = e => { const v = e.target.value; if (v && !chosen.includes(v)) chosen.push(v); e.target.value = ''; chips();
+        const p = (S.projects || []).find(z => z.id === v); if (p?.client_id && belongs === 'client' && !$('#su-client', root).value) $('#su-client', root).value = p.client_id; });
+      paint(); chips();
+      $('#su-renewed', root) && ($('#su-renewed', root).onclick = () => { close(); markRenewed(x, o.onSaved ? () => o.onSaved(x) : null); });
+      $('#su-del', root) && ($('#su-del', root).onclick = async () => { if (!confirm(`Delete ${x.name}? A copy stays in the recycle bin.`)) return;
+        try { await q(sb.from('subscriptions').delete().eq('id', x.id)); close(); toast('Deleted'); o.onSaved ? o.onSaved(null) : route(); } catch (e) { toast(e.message, 'bad'); } });
+      $('#su-save', root) && ($('#su-save', root).onclick = async () => {
+        const v = id => $(id, root)?.value.trim() || null, cyc = v('#su-cycle'), rec = cyc === 'monthly' || cyc === 'yearly';
+        let url = v('#su-url'); if (url && !/^https?:\/\//i.test(url)) url = 'https://' + url;
+        const row = { name: v('#su-name'), kind: v('#su-kind'), status: v('#su-status'), belongs_to: belongs, client_id: belongs === 'client' ? v('#su-client') : null, paid_by: belongs === 'client' ? v('#su-paid') : 'sharvii',
+          plan: v('#su-plan'), cycle: cyc, renews_on: rec ? v('#su-renew') : null, auto_renew: rec ? ({ yes: true, no: false }[v('#su-auto')] ?? null) : null,
+          seats: v('#su-seats') != null ? parseInt(v('#su-seats')) : null, registered_email: v('#su-email'), password_kept: v('#su-pwd'), vendor_url: url, notes: v('#su-notes') };
+        if (!row.name) return toast('Enter a name', 'bad');
+        if (looksLikePassword(row.password_kept)) { $('#su-pwd', root).focus(); return toast('That looks like a password. Write where it is kept instead, e.g. Bitwarden → YFS', 'bad'); }
+        if (passwordInText(row.notes)) { $('#su-notes', root).focus(); return toast('Please remove the password from the notes. Passwords are not kept in the Hub.', 'bad'); }
+        if (row.belongs_to === 'client' && !row.client_id && !chosen.length) return toast('Choose the client, or link a project', 'bad');
+        const btn = $('#su-save', root); btn.disabled = true;
+        try {
+          const saved = isNew ? await q(sb.from('subscriptions').insert(row).select().single()) : await q(sb.from('subscriptions').update(row).eq('id', x.id).select().single());
+          const add = chosen.filter(i => !linked.includes(i)), del = linked.filter(i => !chosen.includes(i));
+          if (add.length) await q(sb.from('subscription_projects').insert(add.map(project_id => ({ subscription_id: saved.id, project_id }))));
+          if (del.length) await q(sb.from('subscription_projects').delete().eq('subscription_id', saved.id).in('project_id', del));
+          if (a && $('#su-cost', root)) { const c = $('#su-cost', root).value.trim(); if (c !== '' || amt !== '') await q(sb.from('subscription_costs').upsert({ subscription_id: saved.id, amount: c === '' ? null : Number(c), updated_at: new Date().toISOString() })); }
+          close(); toast(isNew ? 'Added' : 'Saved'); o.onSaved ? o.onSaved(saved) : route();
+        } catch (e) { btn.disabled = false; toast(subMissing(e) ? 'Ask an admin to run update_v32.sql in Supabase first' : e.message, 'bad'); }
+      });
+    } });
+}
+
+/* ---------- Hosting account picker (project form and website setup) ---------- */
+async function loadHosts() {
+  try { return await q(sb.from('subscriptions').select('id,name,client_id,belongs_to,registered_email,status').eq('kind', 'hosting').neq('status', 'cancelled').order('name')); }
+  catch { return null; }   // not set up yet: the website fields stay hidden
+}
+const hostOptions = (hosts, cur) => {
+  const own = hosts.filter(h => h.belongs_to === 'sharvii'), cl = hosts.filter(h => h.belongs_to === 'client');
+  const o = h => `<option value="${h.id}" ${h.id === cur ? 'selected' : ''}>${esc(h.name)}${h.registered_email ? ` · ${esc(h.registered_email)}` : ''}</option>`;
+  return `<option value="">Not sure yet</option>${own.length ? `<optgroup label="Sharvii accounts">${own.map(o).join('')}</optgroup>` : ''}${cl.length ? `<optgroup label="Client's own accounts">${cl.map(o).join('')}</optgroup>` : ''}${canEditSubs() ? '<option value="__new">+ Add another hosting account…</option>' : ''}`;
+};
+// the client's own account if it has one, otherwise Sharvii's Common account
+const defaultHost = (hosts, cid) => hosts.find(h => cid && h.client_id === cid) || hosts.find(h => h.belongs_to === 'sharvii' && /common/i.test(h.name)) || hosts.find(h => h.belongs_to === 'sharvii') || null;
+const hostHint = (hosts, id, cid) => { const h = hosts.find(z => z.id === id); if (!h) return 'Most client sites are on Sharvii\'s Common account (mounika@sharvii.com).';
+  return h.belongs_to === 'client' ? (h.client_id === cid ? 'This client has its own Hostinger account.' : 'This is another client\'s account. Please check.') : /common/i.test(h.name) ? 'Sharvii\'s Common account, used for most client sites.' : 'A Sharvii account.'; };
+
+/* ---------- Website setup (project tab) ---------- */
+async function projectSiteTab(box, pr) {
+  let D, hosts;
+  try { [D, hosts] = await Promise.all([loadSubs(), loadHosts()]); } catch (e) { box.innerHTML = subMissing(e) ? (isAdmin() ? subSetupNote : '<div class="card empty">Website details are coming soon.</div>') : `<div class="card empty">${esc(e.message)}</div>`; return; }
+  hosts = hosts || [];
+  const editSetup = canEditSubs(), addItems = !isObs();
+  const host = D.subs.find(s => s.id === pr.hosting_id), cc = canCost(), today = istDate();
+  const items = D.subs.filter(s => D.links.some(l => l.subscription_id === s.id && l.project_id === pr.id)).sort((a, b) => (a.status === 'cancelled') - (b.status === 'cancelled') || SKIND_ORDER.indexOf(a.kind) - SKIND_ORDER.indexOf(b.kind) || a.name.localeCompare(b.name));
+  const amt = s => D.cost.get(s.id) ?? null, yr = items.filter(s => s.status !== 'cancelled' && s.belongs_to === 'client').reduce((t, s) => t + perYear(s, amt(s)), 0);   // Sharvii's shared licences are Sharvii's cost, not the client's
+  const link = (u, label) => u ? `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(label || hostOf(u) || u)}</a>` : '<span class="task-sub">Not added</span>';
+  const plat = pr.platform;
+  const facts = [
+    ['Platform', plat ? `<b>${esc((PLATFORMS[plat] || plat).replace(/ \(.*\)$/, ''))}</b>` : '<span class="task-sub">Not chosen</span>'],
+    ...(plat === 'none' ? [] : [['Website', link(pr.site_url)], ['Admin login', link(pr.admin_url, pr.admin_url ? 'Open admin' : '')]]),
+    ...(plat === 'wordpress' ? [['Hosting account', host ? `<b>${esc(host.name)}</b>${host.registered_email ? `<small class="task-sub" style="display:block">${esc(host.registered_email)}</small>` : ''}${host.password_kept ? `<small class="task-sub" style="display:block">🔒 ${esc(host.password_kept)}</small>` : ''}` : '<span class="task-sub">Not chosen</span>']] : []),
+    ...(plat && plat !== 'wordpress' && plat !== 'none' ? [[`${esc((PLATFORMS[plat] || 'Platform').replace(/ \(.*\)$/, ''))} account`, pr.platform_email ? esc(pr.platform_email) : '<span class="task-sub">Not added</span>']] : []),
+    ...(plat === 'none' ? [] : [['Payment gateway', pr.payment_gateway ? `${pr.payment_gateway === 'none' ? 'None' : `<b>${esc(PGATEWAYS[pr.payment_gateway] || pr.payment_gateway)}</b>`}${pr.gateway_email && pr.payment_gateway !== 'none' ? `<small class="task-sub" style="display:block">${esc(pr.gateway_email)}</small>` : ''}` : '<span class="task-sub">Not added</span>']]),
+    ...(plat === 'none' ? [] : [['Domain', pr.domain_provider || pr.domain_email ? `${esc(pr.domain_provider || '')}${pr.domain_email ? `<small class="task-sub" style="display:block">${esc(pr.domain_email)}</small>` : ''}` : '<span class="task-sub">Not added</span>']])];
+  const cols = ['Item', 'Plan', 'Account', 'Renews', ...(cc ? ['Cost'] : []), 'Status', ''];
+  box.innerHTML = `<div class="grid g-2 sb-site">
+    <div class="card" style="align-self:start"><div class="card-h"><h2>Website setup</h2>${editSetup ? `<div class="right"><button class="btn sm" id="ws-edit">${plat ? 'Edit' : `${icon('plus')}Add details`}</button></div>` : ''}</div>
+      <div class="card-b"><dl class="sb-facts">${facts.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>
+      ${pr.setup_notes ? `<div class="note" style="margin-top:12px;white-space:pre-line">${esc(pr.setup_notes)}</div>` : ''}
+      ${!plat && editSetup ? '<p class="task-sub" style="margin:12px 0 0">Add the platform and, for WordPress, which Hostinger account the site is on.</p>' : ''}</div></div>
+    <div class="card" style="align-self:start"><div class="card-h"><h2>At a glance</h2></div><div class="card-b"><div class="sb-glance">
+      <div><span>Paid items</span><b>${items.filter(s => s.status !== 'cancelled').length}</b></div>
+      <div><span>Renewing in 30 days</span><b class="${items.some(s => { const r = renewInfo(s, today); return r.d != null && r.d <= 30; }) ? 'overdue' : ''}">${items.filter(s => { const r = renewInfo(s, today); return r.d != null && r.d <= 30; }).length}</b></div>
+      ${cc ? `<div><span>Client costs per year</span><b>${inr0(yr)}</b></div>` : `<div><span>To verify</span><b>${items.filter(s => s.status === 'to_verify').length}</b></div>`}</div>
+      <p class="task-sub" style="margin:12px 0 0">🔒 Passwords are not kept in the Hub. Each item shows where its password is kept.</p></div></div>
+  </div>
+  <div class="card" style="margin-top:20px"><div class="card-h"><h2>Paid plugins & services</h2><span class="sub">${items.length}</span>
+    ${addItems ? `<div class="right">${editSetup ? `<button class="btn sm" id="ws-link">Use an existing licence</button>` : ''}<button class="btn sm primary" id="ws-add">${icon('plus')}Add item</button></div>` : ''}</div>
+    <div class="table-wrap"><table class="sb-tbl">${`<thead><tr>${cols.map(c => `<th>${c}</th>`).join('')}</tr></thead>`}<tbody>
+    ${items.map(s => { const r = renewInfo(s, today), [sc, sl] = SSTAT[s.status] || SSTAT.active;
+      return `<tr data-sub="${s.id}" style="cursor:pointer"><td><b>${esc(subName(s, pr.client))}</b><small class="task-sub" style="display:block">${SKIND[s.kind]}${s.belongs_to === 'sharvii' ? ' · Sharvii licence' : s.paid_by === 'client' ? ' · client pays' : ''}</small></td>
+        <td>${esc(s.plan || '—')}<small class="task-sub" style="display:block">${SCYCLE[s.cycle]}</small></td><td>${acctCell(s)}</td><td class="sb-nowrap">${renewCell(r)}</td>${cc ? `<td class="num sb-nowrap">${costCell(s, amt(s))}</td>` : ''}
+        <td><span class="pill ${sc}">${sl}</span></td><td style="text-align:right">${addItems ? `<button class="x-btn" data-unlink="${s.id}" title="Remove from this project" aria-label="Remove from this project">×</button>` : ''}</td></tr>`; }).join('')
+      || `<tr><td colspan="${cols.length}" class="empty">No paid plugins or services recorded for this project yet.${addItems ? ' Press Add item for each paid plugin, theme or tool used on the site.' : ''}</td></tr>`}
+    </tbody></table></div></div>`;
+  const again = () => projectSiteTab(box, pr);
+  $('#ws-edit', box) && ($('#ws-edit', box).onclick = () => editSiteSetup(pr, hosts, p2 => { Object.assign(pr, p2); again(); }));
+  $('#ws-add', box) && ($('#ws-add', box).onclick = () => openSub(null, { project_id: pr.id, client_id: pr.client_id, belongs_to: 'client', kind: 'plugin', onSaved: again }));
+  $('#ws-link', box) && ($('#ws-link', box).onclick = () => linkExistingSub(pr, D, again));
+  $$('[data-sub]', box).forEach(r => r.onclick = e => { if (e.target.closest('[data-unlink]')) return; openSub(D.subs.find(s => s.id === r.dataset.sub), { onSaved: again }); });
+  $$('[data-unlink]', box).forEach(b => b.onclick = async e => { e.stopPropagation(); const s = D.subs.find(z => z.id === b.dataset.unlink);
+    if (!confirm(`Remove ${s.name} from ${pr.name}? The item itself stays in Subscriptions.`)) return;
+    try { await q(sb.from('subscription_projects').delete().eq('subscription_id', s.id).eq('project_id', pr.id)); toast('Removed from this project'); again(); } catch (err) { toast(err.message, 'bad'); } });
+}
+
+function linkExistingSub(pr, D, after) {
+  const free = D.subs.filter(s => s.status !== 'cancelled' && s.kind !== 'hosting' && !D.links.some(l => l.subscription_id === s.id && l.project_id === pr.id))
+    .sort((a, b) => (a.belongs_to !== 'sharvii') - (b.belongs_to !== 'sharvii') || a.name.localeCompare(b.name));
+  openModal({ title: `Use an existing licence on ${pr.name}`,
+    body: `<p style="margin-top:0">For a licence that covers several sites, such as Sharvii's Elementor Pro. It is added once and counted once.</p>
+      <div class="field"><label for="lx-sub">Licence or service</label><select id="lx-sub"><option value="">Choose…</option>${free.map(s => `<option value="${s.id}">${esc(s.name)}${s.belongs_to === 'sharvii' ? ' · Sharvii' : ''}</option>`).join('')}</select></div>`,
+    footer: '<button class="btn" data-close>Cancel</button><button class="btn primary" id="lx-go">Add to project</button>',
+    onMount: (root, close) => { $('[data-close]', root).onclick = close;
+      $('#lx-go', root).onclick = async () => { const id = $('#lx-sub', root).value; if (!id) return toast('Choose one', 'bad');
+        try { await q(sb.from('subscription_projects').insert({ subscription_id: id, project_id: pr.id })); close(); toast('Added to the project'); after(); } catch (e) { toast(e.message, 'bad'); } }; } });
+}
+
+function editSiteSetup(pr, hosts, after) {
+  openModal({ title: `Website setup: ${pr.name}`, wide: true,
+    body: `<div class="form-grid">
+      <div class="field"><label for="ws-plat">Platform</label><select id="ws-plat" data-nosearch><option value="">Choose…</option>${Object.entries(PLATFORMS).map(([v, l]) => `<option value="${v}" ${v === pr.platform ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+      <div class="field ws-wp"><label for="ws-host">Hostinger account</label><select id="ws-host" data-nosearch>${hostOptions(hosts, pr.hosting_id || '')}</select><span class="hint" id="ws-host-hint"></span></div>
+      <div class="field ws-ot"><label for="ws-pmail">Account email</label><input id="ws-pmail" type="email" value="${esc(pr.platform_email || '')}" placeholder="Email the account is registered with"></div>
+      <div class="field ws-site"><label for="ws-url">Website address</label><input id="ws-url" type="url" value="${esc(pr.site_url || '')}" placeholder="https://www.example.org"></div>
+      <div class="field ws-site"><label for="ws-admin">Admin login page</label><input id="ws-admin" type="url" value="${esc(pr.admin_url || '')}" placeholder="https://www.example.org/wp-admin"></div>
+      <div class="field ws-site"><label for="ws-gw">Payment gateway</label><select id="ws-gw" data-nosearch>${gwOptions(pr.payment_gateway || '')}</select></div>
+      <div class="field ws-site ws-gwm"><label for="ws-gwmail">Gateway account email</label><input id="ws-gwmail" type="email" value="${esc(pr.gateway_email || '')}" placeholder="Email the gateway account is registered with"></div>
+      <div class="field ws-site"><label for="ws-dom">Domain bought at</label><input id="ws-dom" type="text" value="${esc(pr.domain_provider || '')}" placeholder="e.g. Hostinger, GoDaddy, client's own"></div>
+      <div class="field ws-site"><label for="ws-dmail">Domain registered with</label><input id="ws-dmail" type="email" value="${esc(pr.domain_email || '')}" placeholder="email"></div>
+      <div class="field full"><label for="ws-notes">Notes for the team</label><textarea id="ws-notes" rows="3" placeholder="Staging site, backups, who to call at the client. Never passwords.">${esc(pr.setup_notes || '')}</textarea></div></div>`,
+    footer: '<button class="btn" data-close>Cancel</button><button class="btn primary" id="ws-save">Save</button>',
+    onMount: (root, close) => { $('[data-close]', root).onclick = close;
+      const paint = () => { const p = $('#ws-plat', root).value; $$('.ws-wp', root).forEach(f => f.hidden = p !== 'wordpress'); $$('.ws-ot', root).forEach(f => f.hidden = !p || p === 'wordpress' || p === 'none'); $$('.ws-site', root).forEach(f => f.hidden = p === 'none'); const g = $('#ws-gw', root).value; $$('.ws-gwm', root).forEach(f => f.hidden = p === 'none' || !g || g === 'none');
+        if (p === 'wordpress' && !$('#ws-host', root).value) { const d = defaultHost(hosts, pr.client_id); if (d) $('#ws-host', root).value = d.id; }
+        $('#ws-host-hint', root).textContent = hostHint(hosts, $('#ws-host', root).value, pr.client_id); };
+      $('#ws-plat', root).onchange = paint; $('#ws-gw', root).onchange = paint;
+      $('#ws-host', root).onchange = e => { if (e.target.value === '__new') { e.target.value = ''; close(); openSub(null, { kind: 'hosting', belongs_to: pr.client_id ? 'client' : 'sharvii', client_id: pr.client_id, onSaved: async h => { const hs = await loadHosts() || []; editSiteSetup({ ...pr, platform: 'wordpress', hosting_id: h?.id || pr.hosting_id }, hs, after); } }); return; } paint(); };
+      paint();
+      $('#ws-save', root).onclick = async () => {
+        const v = id => $(id, root).value.trim() || null, p = v('#ws-plat');
+        const fix = u => u && !/^https?:\/\//i.test(u) ? 'https://' + u : u;
+        const row = { platform: p, hosting_id: p === 'wordpress' ? v('#ws-host') : null, platform_email: p && p !== 'wordpress' && p !== 'none' ? v('#ws-pmail') : null,
+          site_url: p === 'none' ? null : fix(v('#ws-url')), admin_url: p === 'none' ? null : fix(v('#ws-admin')), domain_provider: p === 'none' ? null : v('#ws-dom'), domain_email: p === 'none' ? null : v('#ws-dmail'), setup_notes: v('#ws-notes'),
+          payment_gateway: p === 'none' ? null : v('#ws-gw'), gateway_email: p === 'none' || !v('#ws-gw') || v('#ws-gw') === 'none' ? null : v('#ws-gwmail') };
+        if (passwordInText(row.setup_notes)) return toast('Please remove the password from the notes. Passwords are not kept in the Hub.', 'bad');
+        try { await q(sb.from('projects').update(row).eq('id', pr.id)); close(); toast('Website setup saved'); after(row); }
+        catch (e) { toast(subMissing(e) ? 'Ask an admin to run update_v32.sql in Supabase first' : e.message, 'bad'); }
+      }; } });
+}
+
+/* ---------- Invoice: add client items Sharvii paid for ---------- */
+async function invoiceSubPicker(root, clientId, onAdd) {
+  const box = $('#iv-subs', root);
+  if (!box.hidden) { box.hidden = true; return; }
+  if (!clientId) return toast('Choose the client first', 'bad');
+  let D; try { D = await loadSubs(); } catch (e) { return toast(subMissing(e) ? 'Ask an admin to run update_v32.sql in Supabase first' : e.message, 'bad'); }
+  const cl = (S.clients || []).find(c => c.id === clientId), list = D.subs.filter(s => s.belongs_to === 'client' && s.paid_by === 'sharvii' && s.status !== 'cancelled' && s.client_id === clientId);
+  box.hidden = false;
+  box.innerHTML = list.length ? `<div class="task-sub" style="margin-bottom:8px">Paid items Sharvii pays for ${esc(cl?.name || 'this client')}. Tick the ones to bill on this invoice.</div>
+    ${list.map(s => { const a = D.cost.get(s.id); return `<label class="eod-task"><input type="checkbox" data-ivs="${s.id}" ${a == null ? 'disabled' : ''}><div style="flex:1;min-width:0"><div class="task-title">${esc(subName(s, cl?.name))}</div><div class="task-sub">${SKIND[s.kind]}${s.plan ? ` · ${esc(s.plan)}` : ''} · ${SCYCLE[s.cycle]}${s.renews_on ? ` · renews ${dmy(s.renews_on)}` : ''}</div></div><b>${a == null ? '<span class="task-sub">no cost added</span>' : inr0(a)}</b></label>`; }).join('')}
+    <div style="display:flex;gap:8px;margin-top:10px"><button class="btn sm primary" type="button" id="iv-subs-go">Add to invoice</button><button class="btn sm" type="button" id="iv-subs-x">Close</button></div>`
+    : `<div class="task-sub">No paid items for ${esc(cl?.name || 'this client')} that Sharvii pays for. Add them under Subscriptions → Client websites, with "Sharvii pays, then bills the client".</div>`;
+  $('#iv-subs-x', root) && ($('#iv-subs-x', root).onclick = () => box.hidden = true);
+  $('#iv-subs-go', root) && ($('#iv-subs-go', root).onclick = () => {
+    const pick = $$('[data-ivs]', box).filter(c => c.checked).map(c => list.find(s => s.id === c.dataset.ivs)); if (!pick.length) return toast('Tick at least one', 'bad');
+    onAdd(pick.map(s => { const a = Number(D.cost.get(s.id)), till = s.renews_on ? nextRenew(s.renews_on, s.cycle) : null;
+      return { description: `${subName(s, cl?.name)}${s.plan ? ` (${s.plan})` : ''}\n${SCYCLE[s.cycle]} ${s.kind === 'hosting' ? 'hosting' : s.kind === 'domain' ? 'domain renewal' : 'licence'}${s.renews_on ? `: ${dmy(s.renews_on)} to ${dmy(till)}` : ''}`, qty: 1, rate: a, unit: '', amount: r2(a) }; }));
+    box.hidden = true; toast(`${pick.length} item${pick.length === 1 ? '' : 's'} added`);
+  });
+}
+
 /* ---------- Invoice editor ---------- */
 function openInvoice(inv, B) {
   const st = B.st, isNew = !inv?.id, locked = !!inv && !!inv.status && inv.status !== 'draft';
@@ -4638,7 +5049,7 @@ function openInvoice(inv, B) {
           <button class="btn" id="iv-fill" type="button">⏱ Fill from logged hours</button><span class="task-sub" id="iv-fillnote"></span></div></div>`}
       </div>
       <div class="table-wrap" style="margin-top:14px;border:1px solid var(--line);border-radius:10px"><table class="inv-lines"><thead><tr><th>Description</th><th>Qty</th><th>Rate (₹)</th><th class="num">Amount</th><th></th></tr></thead><tbody id="iv-lines"></tbody></table></div>
-      ${locked ? '' : '<button class="btn sm" id="iv-addline" type="button" style="margin-top:8px">' + icon('plus') + 'Add line</button>'}
+      ${locked ? '' : '<button class="btn sm" id="iv-addline" type="button" style="margin-top:8px">' + icon('plus') + 'Add line</button> <button class="btn sm" id="iv-addsub" type="button" style="margin-top:8px">🔁 Add plugins & hosting</button><div id="iv-subs" class="note" hidden style="margin-top:10px"></div>'}
       <div class="form-grid" style="margin-top:16px">
         <div class="field"><label for="iv-date">Invoice date</label><input id="iv-date" type="date" value="${esc(I.invoice_date)}" ${locked ? 'disabled' : ''}></div>
         <div class="field"><label for="iv-due">Due date</label><input id="iv-due" type="date" value="${esc(I.due_date || I.invoice_date)}" ${locked ? 'disabled' : ''}></div>
@@ -4687,6 +5098,7 @@ function openInvoice(inv, B) {
       $('#iv-tax', root) && ($('#iv-tax', root).onchange = paintSum);
       $('#iv-date', root) && ($('#iv-date', root).onchange = e => { if (!inv) $('#iv-due', root).value = addDays(e.target.value, st.due_days || 0); });
       $('#iv-addline', root) && ($('#iv-addline', root).onclick = () => { I.items.push({ description: '', qty: 1, rate: null, unit: '', amount: 0 }); paintLines(); setTimeout(() => { const t = $$('#iv-lines textarea', root).pop(); t && t.focus(); }, 30); });
+      $('#iv-addsub', root) && ($('#iv-addsub', root).onclick = () => invoiceSubPicker(root, $('#iv-client', root).value, lines => { I.items.push(...lines); paintLines(); }));
       $('#iv-fill', root) && ($('#iv-fill', root).onclick = async () => {
         const c = B.clients.find(x => x.id === $('#iv-client', root).value); if (!c) return toast('Choose the client first', 'bad');
         let fromM = $('#iv-from', root).value, toM = $('#iv-to', root).value; if (fromM > toM) [fromM, toM] = [toM, fromM];
