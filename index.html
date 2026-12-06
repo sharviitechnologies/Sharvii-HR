@@ -639,6 +639,9 @@ body.ro #t-addtime, body.ro #cp-proj, body.ro #kb-new, body.ro #kb-new2, body.ro
 body.ro #pr-gen, body.ro #pr-pub, body.ro [data-psa], body.ro [data-psp], body.ro [data-psu], body.ro [data-psd], body.ro .req-act,
 body.ro #h-form, body.ro [data-save-lt], body.ro [data-restore], body.ro [data-del-h], body.ro #e-add, body.ro #ld-new, body.ro #cl-new { display:none !important }
 body.ro .ro-lock .dialog-f .btn.primary:not(.ro-ok), body.ro .ro-lock .dialog-f .btn.danger:not(.ro-ok) { display:none !important }
+/* ---------- v28: check-out reminder bar ---------- */
+#co-bar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;background:#FDECEA;border:1px solid #F2B8B1;border-left:4px solid var(--bad);color:var(--ink);border-radius:10px;padding:10px 14px;margin:0 0 16px;font-size:14px;position:sticky;top:8px;z-index:30;box-shadow:0 2px 8px rgba(19,28,63,.08)}
+#co-bar span{color:var(--ink-2)}
 /* ---------- v26: meeting minutes ---------- */
 .mom-act{display:grid;grid-template-columns:minmax(200px,1fr) 170px 150px auto 34px;gap:8px;align-items:center;margin-bottom:6px}
 .mom-act .check{white-space:nowrap;font-size:13px}
@@ -939,6 +942,44 @@ function roView(view) {
   $$('[contenteditable="true"]', view).forEach(x => x.setAttribute('contenteditable', 'false'));
   $$('.ro-hide', view).forEach(x => x.hidden = true);
 }
+/* ---------- Check-out reminder: from 7 PM, while someone is still checked in ---------- */
+const CO_REMIND = '19:00';
+function startCheckoutWatch() {
+  if (S.coTimer) return;
+  checkoutWatch(); S.coTimer = setInterval(checkoutWatch, 120000);   // every 2 minutes
+}
+async function checkoutWatch() {
+  const bar = document.getElementById('co-bar');
+  if (!S.me || isObs()) { bar && bar.remove(); return; }
+  const now = istHM(new Date()), closes = (S.settings.checkout_closes || '23:00').slice(0, 5), today = istDate();
+  if (now < CO_REMIND || now >= closes) { bar && bar.remove(); return; }
+  if (!S.coAtt || S.coAtt.date !== today || Date.now() - S.coAtt.at > 300000) {   // look at most every 5 minutes
+    const a = await q(sb.from('attendance').select('check_in,check_out').eq('employee_id', S.me.id).eq('work_date', today).maybeSingle()).catch(() => null);
+    S.coAtt = { date: today, at: Date.now(), open: !!(a?.check_in && !a?.check_out) };
+  }
+  if (!S.coAtt.open) { bar && bar.remove(); return; }
+  if (!bar) {
+    const el = document.createElement('div'); el.id = 'co-bar'; el.setAttribute('role', 'alert');
+    el.innerHTML = `<span style="font-size:20px">🕖</span><div style="flex:1;min-width:200px"><b>You haven't checked out yet.</b> <span>Submit your EOD report, then check out. A day without a check-out is not counted as present. Check-out closes at ${fmtClock(closes)}.</span></div>
+      <a class="btn sm" href="#/eod">EOD report</a><button class="btn sm primary" id="co-now">Check out now</button>`;
+    const view = document.getElementById('view'); view ? view.before(el) : document.body.prepend(el);
+    $('#co-now', el).onclick = async e => {
+      if (!confirm('Check out for today? You can only check out once.' + (S.running ? ' Your task timer will stop too.' : ''))) return;
+      const b = e.currentTarget; b.disabled = true; b.textContent = 'Checking out…';
+      try { const loc = await getLocation(); const rec = await q(sb.rpc('check_out', { lat: loc.lat ?? null, lng: loc.lng ?? null })); toast(rec?.check_out ? `Checked out at ${fmtTime(rec.check_out)}` : 'Checked out'); S.coAtt = { date: today, at: Date.now(), open: false }; el.remove(); await refreshRunning(); route(); }
+      catch (err) { toast(err.message, 'bad'); b.disabled = false; b.textContent = 'Check out now'; }
+    };
+  }
+  // one desktop notification a day, if the person allowed them (shows even when the Hub tab is in the background)
+  const key = 'sp-co-notified-' + S.me.id;
+  try {
+    if ('Notification' in window && Notification.permission === 'granted' && localStorage.getItem(key) !== today) {
+      localStorage.setItem(key, today);
+      const n = new Notification('Sharvii People: check out', { body: "You haven't checked out yet. Submit your EOD report, then check out.", tag: 'sp-checkout' });
+      n.onclick = () => { window.focus(); location.hash = '#/home'; n.close(); };
+    }
+  } catch { }
+}
 function startObserverMode() {
   document.body.classList.toggle('ro', isObs());
   if (!isObs() || S.roMO) return;
@@ -1117,6 +1158,7 @@ function renderShell() {
   $('#user-btn').onclick = openProfile;
   S.shell = true;
   startObserverMode();
+  startCheckoutWatch();
   refreshBadge();
   refreshRunning();
   $('#bell').onclick = e => { e.stopPropagation(); const p = $('#bell-pop'); p.hidden = !p.hidden; if (!p.hidden) paintBell(); };
@@ -1590,6 +1632,8 @@ VIEWS.home = async el => {
       const fn = state === 'out' ? 'check_in' : 'check_out';
       const rec = await q(sb.rpc(fn, { lat: loc.lat ?? null, lng: loc.lng ?? null }));
       toast(fn === 'check_in' ? `Checked in at ${fmtTime(rec.check_in)}` : `Checked out at ${fmtTime(rec.check_out)}`);
+      if (fn === 'check_in') { try { if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission(); } catch { } }
+      S.coAtt = null; checkoutWatch();
       if (fn === 'check_out') await refreshRunning();
       route();
     } catch (err) { toast(err.message, 'bad'); b.disabled = false; b.textContent = orig; }
@@ -3766,7 +3810,7 @@ async function refreshBell() {
 function paintBell() {
   const p = $('#bell-pop'); if (!p) return;
   const notes = S.notes || [], bdays = S.bdays || [];
-  const ico = k => k === 'task_assigned' ? icon('tasks') : k === 'payslip' ? icon('wallet') : k === 'go_live_missed' ? '⚠️' : k === 'go_live_due' ? '⏰' : k === 'go_live_done' ? '🚀' : icon('folder');
+  const ico = k => k === 'task_assigned' ? icon('tasks') : k === 'payslip' ? icon('wallet') : k === 'go_live_missed' ? '⚠️' : k === 'go_live_due' ? '⏰' : k === 'checkout_reminder' ? '🕖' : k === 'go_live_done' ? '🚀' : icon('folder');
   p.innerHTML = `<div class="bell-h"><b>Notifications</b>${notes.some(n => !n.read_at) ? '<button class="btn link" id="bell-all">Mark all read</button>' : ''}</div>
     ${bdays.length ? `<div class="bell-sec">🎂 Birthdays</div>${bdays.map(b => `<div class="bell-item bday${b.days_away === 0 ? ' unread' : ''}"><span class="avatar sm">${esc(initials(b.full_name))}</span><div><b>${esc(b.full_name)}</b><div class="task-sub">${b.days_away === 0 ? 'Today! Wish them a happy birthday 🎉' : b.days_away === 1 ? 'Tomorrow' : `${dObj(b.birthday).toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'short' })}`}</div></div></div>`).join('')}` : ''}
     <div class="bell-sec">Updates</div>
