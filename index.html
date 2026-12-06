@@ -2806,16 +2806,16 @@ VIEWS.project = async (el, id) => {
 };
 
 /* ---------- EOD report ---------- */
-async function eodTodayData() {
-  const today = istDate(), from = `${today}T00:00:00+05:30`;
+async function eodTodayData(day = istDate()) {
+  const today = day, from = `${day}T00:00:00+05:30`, to = `${day}T23:59:59+05:30`, isToday = day === istDate();
   const mine = () => myTasksQ('*');
   const [att, logs, doneToday, touched, createdToday, open] = await Promise.all([
     q(sb.from('attendance').select('*').eq('employee_id', S.me.id).eq('work_date', today).maybeSingle()).catch(() => null),
-    q(sb.from('time_logs').select('*').eq('employee_id', S.me.id).gte('started_at', from)).catch(() => []),
-    q(mine().eq('status', 'done').gte('completed_at', from)).catch(() => []),
-    q(mine().gte('updated_at', from)).catch(() => []),          // edited or moved today
-    q(mine().gte('created_at', from)).catch(() => []),          // added today
-    q(mine().in('status', ['in_progress', 'review'])).catch(() => [])
+    q(sb.from('time_logs').select('*').eq('employee_id', S.me.id).gte('started_at', from).lte('started_at', to)).catch(() => []),
+    q(mine().eq('status', 'done').gte('completed_at', from).lte('completed_at', to)).catch(() => []),
+    q(mine().gte('updated_at', from).lte('updated_at', to)).catch(() => []),          // edited or moved that day
+    q(mine().gte('created_at', from).lte('created_at', to)).catch(() => []),          // added that day
+    isToday ? q(mine().in('status', ['in_progress', 'review'])).catch(() => []) : Promise.resolve([])
   ]);
   const loggedIds = [...new Set(logs.map(l => l.task_id).filter(Boolean))];
   const known = [...doneToday, ...touched, ...createdToday, ...open];
@@ -3188,35 +3188,46 @@ VIEWS.eod = async el => {
     return;
   }
 
-  // Today
-  const existing = await q(sb.from('eod_reports').select('*').eq('employee_id', S.me.id).eq('report_date', today).maybeSingle());
+  // Today (or a missed day in the last 7 days)
+  const day = S.eodDay && S.eodDay < today && S.eodDay >= addDays(today, -7) ? S.eodDay : today, isToday = day === today;
+  const recent = await q(sb.from('eod_reports').select('report_date').eq('employee_id', S.me.id).gte('report_date', addDays(today, -7))).catch(() => []);
+  const hasRep = d => recent.some(r => r.report_date === d);
+  let lastWork = addDays(today, -1); for (let i = 0; i < 7 && offReason(lastWork); i++) lastWork = addDays(lastWork, -1);   // the last working day before today
+  const dayBar = `<div class="toolbar" style="margin-bottom:12px"><div class="field"><label for="eod-day">Report for</label><select id="eod-day" data-nosearch>${Array.from({ length: 8 }, (_, i) => addDays(today, -i)).filter(d => d === today || !offReason(d) || hasRep(d)).map(d => `<option value="${d}" ${d === day ? 'selected' : ''}>${d === today ? 'Today' : d === addDays(today, -1) ? 'Yesterday' : dayName(d)}, ${fmtShort(d)}${d !== today && !hasRep(d) ? ' · missed' : ''}</option>`).join('')}</select></div>
+      ${isToday && !hasRep(lastWork) && !offReason(lastWork) ? `<div class="nudge" style="flex:1;margin:0;border-left-color:var(--warn)"><div style="flex:1"><b>You missed your report for ${dayName(lastWork)}, ${fmtShort(lastWork)}.</b><div class="task-sub">Write it now: your timers, tasks and calls from that day are filled in.</div></div><button class="btn sm primary" id="eod-missed">Write it now</button></div>` : ''}
+      ${!isToday ? `<div class="note" style="flex:1;margin:0">You are writing the report for <b>${dayName(day)}, ${fmtDate(day)}</b>. Add any calls from that day with “Add time for a meeting or call”.</div>` : ''}</div>`;
+  const existing = await q(sb.from('eod_reports').select('*').eq('employee_id', S.me.id).eq('report_date', day).maybeSingle());
   if (existing && !S.eodEdit) {
-    body.innerHTML = `${eodEmailOn() && existing.emailed_at ? '' : eodMailCard(existing)}<div class="card"><div class="card-h"><h2>Today's report is submitted</h2><div class="right"><button class="btn" id="eod-edit">Edit and resend</button></div></div><div class="card-b">${eodView(existing, await loadEodInfo([existing]))}</div></div>`;
+    body.innerHTML = `${dayBar}${eodEmailOn() && existing.emailed_at ? '' : eodMailCard(existing)}<div class="card"><div class="card-h"><h2>${isToday ? "Today's report" : `Report for ${fmtShort(day)}`} is submitted</h2><div class="right"><button class="btn" id="eod-edit">Edit and resend</button></div></div><div class="card-b">${eodView(existing, await loadEodInfo([existing]))}</div></div>`;
     $('#eod-edit').onclick = () => { S.eodEdit = true; route(); };
-    bindEodMail(body, existing);
+    bindEodMail(body, existing); bindDay();
     return;
   }
-  const { att, items } = await eodTodayData();
+  function bindDay() {
+    $('#eod-day', body) && ($('#eod-day', body).onchange = e => { S.eodDay = e.target.value; S.eodEdit = false; route(); });
+    $('#eod-missed', body) && ($('#eod-missed', body).onclick = () => { S.eodDay = lastWork; S.eodEdit = false; route(); });
+  }
+  const { att, items } = await eodTodayData(day);
   const prevIds = new Set((existing?.tasks || []).map(t => t.key || t.task_id));
   const worked = att?.check_in ? ((att.check_out ? new Date(att.check_out) : new Date()) - new Date(att.check_in)) / 36e5 : null;
-  body.innerHTML = `<div class="grid g-2">
-    <div class="card"><div class="card-h"><h2>Tasks today</h2><span class="sub">Tasks you finished, timed, added or updated today are ticked. Untick anything that isn't today's work.</span></div><div class="card-b">
+  body.innerHTML = `${dayBar}<div class="grid g-2">
+    <div class="card"><div class="card-h"><h2>${isToday ? 'Tasks today' : `Tasks on ${fmtShort(day)}`}</h2><span class="sub">Tasks you finished, timed, added or updated today are ticked. Untick anything that isn't today's work.</span></div><div class="card-b">
       ${items.length ? items.map((t, i) => `<label class="eod-task"><input type="checkbox" data-i="${i}" ${(existing ? prevIds.has(t.key) || (t.auto && t.last && t.last > existing.submitted_at) : t.auto) ? 'checked' : ''}>
           <div style="flex:1;min-width:0"><div class="task-title">${esc(t.title)}</div><div class="task-sub">${esc(t.task_id ? (t.project || 'No project') : (t.project ? `Meeting · ${t.project}` : 'Logged time'))}</div>${t.description ? `<div class="task-sub eod-clamp">${esc(richPlain(t.description))}</div>` : ''}</div>
           ${t.task_id ? `<span class="pill" style="background:${TCOLOR[t.status]}1f;color:${TCOLOR[t.status]}">${TSTATUS[t.status]}</span>` : `<span class="pill info">Meeting / activity</span>${t.log_id && t.ended ? `<button class="btn sm" type="button" data-eodmom="${t.log_id}" title="Write and send the minutes of this meeting">Minutes</button><button class="btn sm" type="button" data-eodedit="${t.log_id}">Edit</button><button class="x-btn" type="button" data-eoddel="${t.log_id}" title="Remove this entry" aria-label="Remove">${icon('trash')}</button>` : ''}`}<span class="num" style="min-width:64px;text-align:right">${t.minutes ? hm(t.minutes) : '—'}</span></label>`).join('')
         : '<div class="empty">No tasks tracked today. Use the timer on the Tasks page tomorrow, and it fills this in for you. For today, describe your work in the summary.</div>'}
       <div style="margin-top:12px"><button class="btn sm" type="button" id="eod-addtime">${icon('plus')}Add time for a meeting or call</button></div>
-      <div class="task-sub" style="margin-top:10px">${att?.check_in ? `Checked in ${fmtTime(att.check_in)}${att.check_out ? ` · out ${fmtTime(att.check_out)}` : ''} · ${worked.toFixed(1)} h` : 'Not checked in today'}</div>
+      <div class="task-sub" style="margin-top:10px">${att?.check_in ? `Checked in ${fmtTime(att.check_in)}${att.check_out ? ` · out ${fmtTime(att.check_out)}` : ''} · ${worked.toFixed(1)} h` : isToday ? 'Not checked in today' : 'No check-in that day'}</div>
     </div></div>
-    <div class="card"><div class="card-h"><h2>${fmtDate(today)}</h2></div><div class="card-b"><div class="form-grid" style="grid-template-columns:1fr">
-      <div class="field"><label>What did you get done today?</label>${richEditor('eod-sum', existing?.summary || '', 'Key work, results, meetings…', 120)}</div>
+    <div class="card"><div class="card-h"><h2>${isToday ? fmtDate(today) : `${dayName(day)}, ${fmtDate(day)}`}</h2></div><div class="card-b"><div class="form-grid" style="grid-template-columns:1fr">
+      <div class="field"><label>What did you get done ${isToday ? 'today' : 'that day'}?</label>${richEditor('eod-sum', existing?.summary || '', 'Key work, results, meetings…', 120)}</div>
       <div class="field"><label>Blockers or help needed</label>${richEditor('eod-block', existing?.blockers || '', 'Anything stopping you? Leave empty if none.', 60)}</div>
       <div class="field"><label>Plan for tomorrow</label>${richEditor('eod-next', existing?.tomorrow || '', 'One task per line. It is sent as a numbered list: 1, 2, 3.', 80)}</div>
       <button class="btn primary" id="eod-send" style="padding:12px">${eodEmailOn() ? 'Submit and email report' : 'Submit report'}</button>
       <div class="task-sub">${eodEmailOn() ? `Goes to ${esc((S.settings.eod_recipients || '').split(/[,;\s]+/).filter(Boolean).join(', ') || 'your managers')}${S.me.manager_id && !(S.settings.eod_recipients || '').toLowerCase().includes((profileOf(S.me.manager_id).email || '~').toLowerCase()) ? ` and ${esc(nameOf(S.me.manager_id))}` : ''}, with a copy to you. Replies come to you.` : 'Saved for your managers and project managers. You can edit it until the end of the day.'}</div>
     </div></div></div></div>`;
-  bindRich(body);
-  $('#eod-addtime').onclick = () => openTimeEntry({ mode: 'act', onSaved: () => route() });
+  bindRich(body); bindDay();
+  $('#eod-addtime').onclick = () => openTimeEntry({ mode: 'act', date: day, onSaved: () => route() });
   $$('[data-eodedit]', body).forEach(b => b.onclick = async e => { e.preventDefault(); e.stopPropagation(); const l = await q(sb.from('time_logs').select('*').eq('id', b.dataset.eodedit).maybeSingle()).catch(() => null); if (l) openTimeEntry({ entry: l, onSaved: () => route() }); });
   $$('[data-eoddel]', body).forEach(b => b.onclick = e => { e.preventDefault(); e.stopPropagation(); removeTimeEntry(b.dataset.eoddel); });
   $$('[data-eodmom]', body).forEach(b => b.onclick = async e => { e.preventDefault(); e.stopPropagation(); await openMinutesForLog(b.dataset.eodmom); });
@@ -3224,7 +3235,7 @@ VIEWS.eod = async el => {
     const b = e.currentTarget, summary = getRich(body, 'eod-sum');
     if (!summary) return toast('Write a short summary of your day', 'bad');
     const picked = $$('[data-i]', body).filter(c => c.checked).map(c => { const t = items[+c.dataset.i]; return { key: t.key, task_id: t.task_id, title: t.title, description: t.description || '', project: t.project, status: t.status, status_label: t.status_label, minutes: t.minutes }; });
-    const row = { employee_id: S.me.id, report_date: today, tasks: picked, summary, blockers: getRich(body, 'eod-block') || null, tomorrow: getRich(body, 'eod-next') || null, hours: +(picked.reduce((a, x) => a + (x.minutes || 0), 0) / 60).toFixed(2) || null, submitted_at: new Date().toISOString() };
+    const row = { employee_id: S.me.id, report_date: day, tasks: picked, summary, blockers: getRich(body, 'eod-block') || null, tomorrow: getRich(body, 'eod-next') || null, hours: +(picked.reduce((a, x) => a + (x.minutes || 0), 0) / 60).toFixed(2) || null, submitted_at: new Date().toISOString() };
     b.disabled = true; b.textContent = 'Submitting…';
     try {
       const saved = existing ? await q(sb.from('eod_reports').update(row).eq('id', existing.id).select().single()) : await q(sb.from('eod_reports').insert(row).select().single());
