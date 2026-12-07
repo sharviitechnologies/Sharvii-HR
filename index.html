@@ -3042,18 +3042,40 @@ function parseMeetingNotes(raw, team = []) {
   const MON = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
   const isoOf = s => { const m = String(s).match(/(\d{1,2})\s+([A-Za-z]{3})[a-z]*\s+(\d{4})/); if (m && MON[m[2].toLowerCase()]) return `${m[3]}-${String(MON[m[2].toLowerCase()]).padStart(2, '0')}-${m[1].padStart(2, '0')}`; const d = String(s).match(/(\d{4})-(\d{2})-(\d{2})/); return d ? d[0] : null; };
   const TS = /^\s*\[?\d{1,2}:\d{2}(?::\d{2})?\]?\s*/;
-  let lines = String(raw || '').replace(/\r/g, '').split('\n').map(l => l.replace(/ /g, ' ').replace(/^\s*(?:[-*•◦▪]|\d+[.)])\s+/, '').trim()).filter(Boolean);
+  const MARK = /^\s*(?:([-*•◦▪–])|(\d+)[.)])\s+/;
+  let rows = String(raw || '').replace(/\r/g, '').split('\n').map(l => l.replace(/ /g, ' ')).filter(l => l.trim())
+    .map(l => { const m = l.match(MARK); return { t: l.replace(MARK, '').trim(), bullet: !!m?.[1], num: !!m?.[2] }; }).filter(r => r.t);
   // a timestamp alone on its line belongs to the next line
-  const joined = []; for (let i = 0; i < lines.length; i++) { if (/^\[?\d{1,2}:\d{2}(?::\d{2})?\]?$/.test(lines[i]) && lines[i + 1]) { joined.push(lines[i] + ' ' + lines[++i]); } else joined.push(lines[i]); }
-  lines = joined;
+  const joinedR = []; for (let i = 0; i < rows.length; i++) { if (/^\[?\d{1,2}:\d{2}(?::\d{2})?\]?$/.test(rows[i].t) && rows[i + 1]) { joinedR.push({ ...rows[i + 1], t: rows[i].t + ' ' + rows[i + 1].t }); i++; } else joinedR.push(rows[i]); }
+  rows = joinedR;
+  const lines = rows.map(r => r.t);
   const sec = l => /^summary$/i.test(l) ? 'summary' : /^(action items?|actions|next steps|to-?dos?)(\s*\(\d+\))?$/i.test(l) ? 'actions' : /^decisions?(\s+made)?(\s*\(\d+\))?$/i.test(l) ? 'decisions'
     : /^(key )?(discussion points|points discussed|topics( discussed)?|discussion|key points|highlights)(\s*\(\d+\))?$/i.test(l) ? 'discussion' : /^(transcript|recap)$/i.test(l) ? 'skip' : null;
   const out = { topic: '', date: null, people: [], summary: '', summaryPoints: [], discussed: [], decisions: [], actions: [] };
-  let cur = 'head', lastTopic = null;
-  const head = [];
-  for (const l0 of lines) {
-    const s = sec(l0); if (s) { cur = s; lastTopic = null; continue; }
-    if (cur === 'head') { head.push(l0); continue; }
+  const base = () => out.date || istDate();
+  const dueOf = v => { v = String(v).trim(); const iso = isoOf(v); if (iso) return iso;
+    if (/^(today|tonight|this evening|end of (the )?day|eod)\b/i.test(v)) return base(); if (/^tomorrow\b/i.test(v)) { const d2 = v.match(/(\d{1,2})\s+([A-Za-z]{3})/); if (!d2) return addDays(base(), 1); }
+    const dm = v.match(/(\d{1,2})\s+([A-Za-z]{3})[a-z]*/); if (dm && MON[dm[2].toLowerCase()]) { const y = +base().slice(0, 4), d = `${y}-${String(MON[dm[2].toLowerCase()]).padStart(2, '0')}-${dm[1].padStart(2, '0')}`; return d < addDays(base(), -60) ? `${y + 1}${d.slice(4)}` : d; }
+    return null; };
+  let cur = 'head', lastTopic = null, topic = null;
+  const head = [], topics = [];
+  const LABEL = /^(date|when|time|duration|attendees|participants|present|people|topic|title|meeting|subject|agenda)\s*:\s*(.*)$/i;
+  for (let i = 0; i < lines.length; i++) {
+    const l0 = lines[i], r = rows[i];
+    const s = sec(l0.replace(/:$/, '')); if (s) { cur = s; lastTopic = null; topic = null; continue; }
+    if (cur === 'head' || cur === 'topics') {
+      const lb = l0.match(LABEL);
+      if (lb && !r.bullet) { const [, k, v] = lb, key = k.toLowerCase();
+        if (/date|when/.test(key)) out.date = isoOf(v) || out.date;
+        else if (/attendees|participants|present|people/.test(key)) out.people = v.split(/\s*,\s*|\s+and\s+/).map(x => x.trim()).filter(Boolean);
+        else if (/topic|title|meeting|subject/.test(key) && v) out.topic = v;
+        continue; }
+      // a numbered line, or a short title followed by bullets, starts a topic: "1. Client Approvals & Communication"
+      const next = rows[i + 1];
+      if (!r.bullet && l0.length <= 90 && !/[.!?]$/.test(l0) && (r.num || next?.bullet)) { topic = { title: l0, points: [] }; topics.push(topic); cur = 'topics'; continue; }
+      if (cur === 'topics' && topic) { topic.points.push(l0); continue; }
+      head.push(l0); continue;
+    }
     if (cur === 'skip') continue;
     if (/^["“”'‘]/.test(l0)) continue;                               // quotes from the transcript
     const l = l0.replace(TS, '').trim(); if (!l) continue;
@@ -3064,12 +3086,27 @@ function parseMeetingNotes(raw, team = []) {
       if (hadTs || !lastTopic) { lastTopic = { title: l, detail: '' }; out.discussed.push(lastTopic); }
       else { lastTopic.detail = lastTopic.detail ? lastTopic.detail + ' ' + l : l; lastTopic = hadTs ? lastTopic : null; }
     } else if (cur === 'actions') {
-      const m = l.match(/^([A-Z][\w.'-]*(?:\s+[A-Z][\w.'-]*){0,3})\s*:\s*(.+)$/);
+      const m = l.match(/^([A-Z][\w.'-]*(?:\s+[A-Z][\w.'-]*){0,3})\s*(?::|\s[-–—])\s*(.+)$/);
       let who = m ? m[1] : '', text = m ? m[2] : l, due = null;
-      const dm = text.match(/\s*\(?\b(?:due|by)\s*:?\s*(\d{4}-\d{2}-\d{2}|\d{1,2}\s+[A-Za-z]{3}[a-z]*\s+\d{4})\)?\s*$/i);
-      if (dm) { due = isoOf(dm[1]); text = text.slice(0, dm.index).trim(); }
+      const dm = text.match(/\s*\(?\b(?:due|by)\s*:?\s*([^()]{1,40}?)\)?\.?\s*$/i);
+      if (dm) { due = dueOf(dm[1]); if (due) text = text.slice(0, dm.index).trim(); }
       out.actions.push({ who, text, due });
     }
+  }
+  // numbered topics with bullets: points that settle something are decisions, the rest is what was discussed
+  if (topics.length) {
+    const firstNames = out.people.map(n => n.split(/\s+/)[0].toLowerCase());
+    const isAction = p => { const w = p.split(/\s+/)[0].toLowerCase(); return firstNames.includes(w) && /^\S+\s+(will|to|should|must)\b/i.test(p); };   // "Aashish will observe…" is already an action item
+    const DEC = /\b(we will|we'll|i will|i'll|will wait|going forward|from now on|agreed|decided|decision|approved|to avoid|identified for delegation|will be held|is needed|are needed|needs? to be|must be|will rely|will check|will approach|will brief)\b/i;
+    const sentence1 = t => (t.match(/^.*?[.!?](\s|$)/) || [t])[0].trim();
+    const sentences = t => t.split(/(?<=[.!?])\s+(?=[A-Z"“(])/).map(x => x.trim()).filter(Boolean);
+    topics.forEach(tp => {
+      const disc = [];
+      tp.points.forEach(p => sentences(p).forEach(x => (DEC.test(x) && !isAction(x) ? out.decisions : disc).push(x)));
+      out.discussed.push({ title: tp.title, detail: disc.join(' ') });
+      if (tp.points[0]) out.summaryPoints.push(`${tp.title}: ${sentence1(tp.points[0])}`);
+    });
+    if (!out.summary) out.summary = `Covered ${topics.length} topic${topics.length === 1 ? '' : 's'}: ${topics.map(t => t.title).join(', ')}.${out.actions.length ? ` ${out.actions.length} action item${out.actions.length === 1 ? '' : 's'} agreed.` : ''}`;
   }
   // header: title, then "05 Dec 2026 · 48 min · Name, Name"
   for (let i = 0; i < head.length; i++) {
@@ -3083,6 +3120,7 @@ function parseMeetingNotes(raw, team = []) {
   }
   if (!out.topic) out.topic = head.find(h => !/^(recap|transcript|summary)$/i.test(h) && h.length < 120) || '';
   if (!out.summary && out.summaryPoints.length && out.summaryPoints[0].length > 100) out.summary = out.summaryPoints.shift();
+  if (!out.topic && topics.length) out.topic = topics.map(t => t.title).join(', ').slice(0, 120);
   // match people to the team (by first name, then the start of the surname: "Mounika Gummalla" = "Mounika Gummala")
   const match = name => {
     const n = String(name || '').toLowerCase().trim(); if (!n) return null;
@@ -3110,7 +3148,7 @@ async function openMinutes(init = {}) {
     kind: /client/i.test(init.topic || '') ? 'client' : 'internal', topic: init.topic || '', project_id: init.project_id || null, meeting_date: init.meeting_date || istDate(),
     team_ids: [S.me.id], client_people: '', client_emails: '', recording_summary: '', summary: '', discussed: '', decisions: '', actions: [], next_steps: '', risks: '', internal_notes: '', log_id: init.log_id || null };
   if (!m.client_emails && m.project_id) { const pr = S.projects.find(p => p.id === m.project_id), c = S.clients.find(x => x.id === pr?.client_id); if (c?.email && m.kind === 'client') m.client_emails = c.email; }
-  const team = S.profiles.filter(p => p.is_active);
+  const team = (S.allProfiles || S.profiles).filter(p => p.is_active);   // includes the observer (Aashish) as an attendee and action owner
   const ownerOpts = (sel, other) => `<option value="">Owner…</option><optgroup label="Sharvii">${team.map(p => `<option value="u:${p.id}" ${sel === 'u:' + p.id ? 'selected' : ''}>${esc(p.full_name || p.email)}</option>`).join('')}</optgroup><option value="client" ${sel === 'client' ? 'selected' : ''}>Client</option>${other ? `<option value="n:${esc(other)}" selected>${esc(other)}</option>` : ''}`;
   const actRow = (a, i) => `<div class="mom-act" data-ai="${i}"><input type="text" data-ak="text" value="${esc(a.text || '')}" placeholder="What needs to be done"><select data-ak="owner" data-nosearch>${ownerOpts(a.owner_id ? 'u:' + a.owner_id : a.owner_name === 'Client' ? 'client' : a.owner_name ? 'n:' + a.owner_name : '', !a.owner_id && a.owner_name && a.owner_name !== 'Client' ? a.owner_name : '')}</select><input type="date" data-ak="due" value="${esc(a.due || '')}">
       ${a.task_id ? '<span class="pill ok" title="Already a Hub task">Task ✓</span>' : `<label class="check" title="Create a Hub task for this person, in this project"><input type="checkbox" data-ak="mk" ${a.mk ? 'checked' : ''}> Hub task</label>`}<button class="x-btn" type="button" data-arm="${i}" aria-label="Remove action">${icon('trash')}</button></div>`;
@@ -3148,8 +3186,11 @@ async function openMinutes(init = {}) {
         $$('[data-arm]', root).forEach(b => b.onclick = () => { readActs(); m.actions.splice(+b.dataset.arm, 1); paintActs(); });
         $$('.mom-act', root).forEach(r => { const sel = $('[data-ak="owner"]', r), lab = $('[data-ak="mk"]', r)?.closest('label'); const sync = () => { if (lab) lab.style.visibility = sel.value.startsWith('u:') ? '' : 'hidden'; }; sel.addEventListener('change', sync); sync(); }); };
       $('#mm-addact', root).onclick = () => { readActs(); m.actions.push({ text: '', owner_id: null, due: null, mk: true }); paintActs(); setTimeout(() => $$('.mom-act input[data-ak="text"]', root).pop()?.focus(), 30); };
+      let filledFrom = null;   // the notes last used, so a second click (or paste + click) never adds things twice
+      const actKey = t => String(t || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
       const fillFromNotes = () => {
         const raw = $('#mm-rec', root).value; if (!raw.trim()) return toast('Paste the meeting notes first');
+        if (filledFrom === raw.trim()) { $('#mm-recnote', root).textContent = 'Already filled from these notes. Check the fields below, add the open risks, then Save and send.'; return toast('Already filled from these notes'); }
         const N = parseMeetingNotes(raw, team);
         if (!N.summary && !N.summaryPoints.length && !N.discussed.length && !N.decisions.length && !N.actions.length) { $('#mm-sum', root).value = raw.trim(); $('#mm-recnote', root).textContent = 'Could not find the sections, so the notes went into Summary. Split them into the fields below.'; return; }
         readActs();
@@ -3160,7 +3201,9 @@ async function openMinutes(init = {}) {
         $('#mm-sum', root).value = [N.summary, ...N.summaryPoints.map(x => '- ' + x)].filter(Boolean).join('\n');
         if (N.discussed.length) $('#mm-disc', root).value = N.discussed.map(d => d.detail ? `${d.title}: ${d.detail}` : d.title).join('\n');
         if (N.decisions.length) $('#mm-dec', root).value = N.decisions.join('\n');
-        if (N.actions.length) { m.actions = [...m.actions.filter(a => (a.text || '').trim()), ...N.actions]; paintActs(); }
+        if (N.actions.length) { const have = new Set(m.actions.map(a => actKey(a.text)).filter(Boolean));
+          m.actions = [...m.actions.filter(a => (a.text || '').trim()), ...N.actions.filter(a => { const k = actKey(a.text); if (!k || have.has(k)) return false; have.add(k); return true; })]; paintActs(); }
+        filledFrom = raw.trim();
         $('#mm-recnote', root).textContent = `Filled in: ${N.discussed.length} discussion point${N.discussed.length === 1 ? '' : 's'}, ${N.decisions.length} decision${N.decisions.length === 1 ? '' : 's'}, ${N.actions.length} action item${N.actions.length === 1 ? '' : 's'}${N.teamIds.length ? `, ${N.teamIds.length} attendee${N.teamIds.length === 1 ? '' : 's'} ticked` : ''}. Check them, add the open risks, then Save and send.`;
         toast('Form filled from the notes');
       };
