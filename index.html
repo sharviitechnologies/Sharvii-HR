@@ -1211,10 +1211,20 @@ async function route() {
   if (!S.shell || !$('#view')) renderShell();
   $$('[data-nav]').forEach(a => a.classList.toggle('on', a.dataset.nav === (item.nav || item.id)));
   $('#page-title').textContent = item.id === 'home' ? `Hello, ${(S.me.full_name || '').split(' ')[0] || 'there'}` : item.label;
-  const view = $('#view');
-  view.innerHTML = '<div class="loading">Loading…</div>';
-  try { await VIEWS[item.id](view, param); }
-  catch (e) { view.innerHTML = `<div class="card empty">This page couldn't load: ${esc(e.message)}. Check your connection and try again.</div>`; }
+  // each load draws into its own box: if the page is reloaded before an older load finishes, the older one can no longer touch (or break) the page on screen
+  const view = $('#view'), seq = S.routeSeq = (S.routeSeq || 0) + 1, box = document.createElement('div');
+  view.replaceChildren(box);
+  box.innerHTML = '<div class="loading">Loading…</div>';
+  const current = () => seq === S.routeSeq && box.isConnected;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try { await VIEWS[item.id](box, param); return; }
+    catch (e) {
+      if (!current()) return;                                   // an older load: the newer one is already on screen
+      if (attempt === 0 && !/permission|not allowed|row-level|JWT/i.test(e.message || '')) { await new Promise(r => setTimeout(r, 600)); if (!current()) return; continue; }   // a hiccup: try once more quietly
+      box.innerHTML = `<div class="card empty">This page couldn't load just now. <button class="btn sm" id="rt-again" style="margin-left:8px">Try again</button><div class="task-sub" style="margin-top:8px">${esc(e.message)}</div></div>`;
+      $('#rt-again', box).onclick = () => route();
+    }
+  }
 }
 window.addEventListener('hashchange', route);
 
@@ -2975,11 +2985,18 @@ async function copyRich(html, text) {   // never shows an error: tries every way
     const ok = document.execCommand('copy'); sel.removeAllRanges(); box.remove(); return ok;
   } catch { return false; }
 }
-// two separate steps: "copy" copies the formatted table, "gmail" opens a Gmail draft (To, CC, subject filled in) to paste it into
+// "gmail" opens a Gmail draft with To, CC, subject AND the report filled in; "copy" copies the formatted table (optional, to paste over it)
 async function mailOut(how, m) {
-  if (how === 'gmail') { window.open(gmailURL(m), '_blank', 'noopener'); return; }
+  if (how === 'gmail') {
+    // the report goes into the message itself; Gmail links have a length limit, so a very long report is shortened with a note
+    let body = m.body || m.text || '', url = gmailURL({ ...m, body });
+    if (url.length > 7600) { while (body.length > 200 && gmailURL({ ...m, body }).length > 7400) body = body.slice(0, Math.floor(body.length * 0.85)); body = body.replace(/\s+\S*$/, '') + '\n\n… (shortened: select all in this message and paste to put in the full table, it is already copied)'; url = gmailURL({ ...m, body }); }
+    window.open(url, '_blank', 'noopener');
+    if (m.html) copyRich(m.html, m.text).then(ok => { if (ok) toast('Gmail is open with your report. For the formatted table, select the message text and paste (Ctrl+V / ⌘V).'); });
+    return;
+  }
   const ok = await copyRich(m.html, m.text);
-  toast(ok ? 'Copied. Now press Open Gmail, click in the message and paste (Ctrl+V, or ⌘V on Mac).' : 'Select the text in the preview and copy it, then press Open Gmail.');
+  toast(ok ? 'Formatted table copied. In Gmail, select all in the message and paste (Ctrl+V, or ⌘V on Mac).' : 'Select the text in the preview and copy it.');
 }
 const mailButtons = (attr, primary = true) => `<button class="btn ${primary ? 'primary' : ''} ro-ok" data-${attr}="copy">Copy table</button><button class="btn ro-ok" data-${attr}="gmail">${icon('mail')}Open Gmail</button>`;
 // lines of text or a rich list → separate points
@@ -3066,7 +3083,11 @@ function parseMeetingNotes(raw, team = []) {
     if (cur === 'head' || cur === 'topics') {
       const lb = l0.match(LABEL);
       if (lb && !r.bullet) { const [, k, v] = lb, key = k.toLowerCase();
-        if (/date|when/.test(key)) out.date = isoOf(v) || out.date;
+        if (/date|when|time|duration/.test(key)) { out.date = isoOf(v) || out.date;
+          const tm = v.match(/\b(\d{1,2}):(\d{2})\s*([ap])\.?m\.?/i) || v.match(/\b([01]?\d|2[0-3]):([0-5]\d)\b/);
+          if (tm && !out.start) { let h = +tm[1]; if (tm[3]) { const pm = /p/i.test(tm[3]); if (pm && h < 12) h += 12; if (!pm && h === 12) h = 0; } out.start = `${String(h).padStart(2, '0')}:${tm[2]}`; }
+          const dm = v.match(/(\d{1,3})\s*(?:min|mins|minutes)\b/i), hm2 = v.match(/(\d+(?:\.\d+)?)\s*(?:h|hr|hrs|hours?)\b/i);
+          if (dm && !out.mins) out.mins = +dm[1] + (hm2 ? Math.round(+hm2[1] * 60) : 0); else if (hm2 && !out.mins) out.mins = Math.round(+hm2[1] * 60); }
         else if (/attendees|participants|present|people/.test(key)) out.people = v.split(/\s*,\s*|\s+and\s+/).map(x => x.trim()).filter(Boolean);
         else if (/topic|title|meeting|subject/.test(key) && v) out.topic = v;
         continue; }
@@ -3121,6 +3142,7 @@ function parseMeetingNotes(raw, team = []) {
   if (!out.topic) out.topic = head.find(h => !/^(recap|transcript|summary)$/i.test(h) && h.length < 120) || '';
   if (!out.summary && out.summaryPoints.length && out.summaryPoints[0].length > 100) out.summary = out.summaryPoints.shift();
   if (!out.topic && topics.length) out.topic = topics.map(t => t.title).join(', ').slice(0, 120);
+  if (!out.mins) { const dm = head.join(' ').match(/(\d{1,3})\s*(?:min|mins|minutes)\b/i); if (dm) out.mins = +dm[1]; }   // e.g. "05 Dec 2026 · 48 min · names"
   // match people to the team (by first name, then the start of the surname: "Mounika Gummalla" = "Mounika Gummala")
   const match = name => {
     const n = String(name || '').toLowerCase().trim(); if (!n) return null;
@@ -3158,6 +3180,10 @@ async function openMinutes(init = {}) {
           <span class="hint" id="mm-kindhint"></span></div>
         <div class="field"><label for="mm-topic">Topic</label><input id="mm-topic" type="text" value="${esc(m.topic)}" placeholder="e.g. Website review"></div>
         <div class="field"><label for="mm-date">Date</label><input id="mm-date" type="date" value="${esc(m.meeting_date)}" max="${istDate()}"></div>
+        <div class="field full">${m.log_id ? `<label>Call time</label><div class="task-sub" id="mm-logged" style="padding:6px 0">Counted in the time sheet.</div>`
+          : `<label for="mm-start">Call time <span class="task-sub" style="font-weight:400">counted in your EOD and the project's effort</span></label>
+          <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><input id="mm-start" type="time" style="max-width:150px" aria-label="Start time"><span class="task-sub">for</span><input id="mm-mins" type="number" min="0" max="600" step="5" placeholder="30" style="max-width:110px" aria-label="Minutes"><span class="task-sub">minutes</span></div>
+          <span class="hint">Filled in from the notes when they have it. Leave empty only if you already added this call with Add time.</span>`}</div>
         <div class="field full"><label for="mm-proj">Project</label><select id="mm-proj"><option value="">No project (internal)</option>${S.projects.filter(p => p.status !== 'completed' || p.id === m.project_id).map(p => `<option value="${p.id}" ${p.id === m.project_id ? 'selected' : ''}>${esc(p.name)}${p.client ? ` · ${esc(p.client)}` : ''}</option>`).join('')}</select></div>
         <div class="field full"><label>Sharvii attendees</label><div class="chips-pick">${team.map(p => `<label class="chip-ck"><input type="checkbox" data-tm="${p.id}" ${m.team_ids.includes(p.id) ? 'checked' : ''}><span>${esc(p.full_name || p.email)}</span></label>`).join('')}</div></div>
         <div class="field"><label for="mm-cpeople" id="mm-cpl">${m.kind === 'client' ? 'Client attendees' : 'Other attendees'}</label><input id="mm-cpeople" type="text" value="${esc(m.client_people || '')}" placeholder="e.g. Ramesh (YFS), Priya (YFS)"></div>
@@ -3196,6 +3222,8 @@ async function openMinutes(init = {}) {
         readActs();
         if (N.topic && !$('#mm-topic', root).value.trim()) $('#mm-topic', root).value = N.topic;
         if (N.date && N.date <= istDate()) $('#mm-date', root).value = N.date;
+        if (N.start && $('#mm-start', root) && !$('#mm-start', root).value) $('#mm-start', root).value = N.start;
+        if (N.mins && $('#mm-mins', root) && !$('#mm-mins', root).value) $('#mm-mins', root).value = N.mins;
         N.teamIds.forEach(id => { const c = $(`[data-tm="${id}"]`, root); if (c) c.checked = true; });
         if (N.others.length && !$('#mm-cpeople', root).value.trim()) $('#mm-cpeople', root).value = N.others.join(', ');
         $('#mm-sum', root).value = [N.summary, ...N.summaryPoints.map(x => '- ' + x)].filter(Boolean).join('\n');
@@ -3223,8 +3251,17 @@ async function openMinutes(init = {}) {
         if (!row.decisions && !(row.discussed || '').trim()) return toast(m.kind === 'client' ? 'Add what was discussed or decided' : 'Add what was decided', 'bad');
         if (!row.risks) return toast('Add the open risks, or write “None”', 'bad');
         if (m.kind === 'client' && !emailList(row.client_emails).length) return toast('Add at least one client email, so the client gets the minutes', 'bad');
+        const callStart = $('#mm-start', root)?.value || '', callMins = parseInt($('#mm-mins', root)?.value || '0') || 0;
+        if (!m.log_id && (callStart || callMins) && !(callStart && callMins > 0)) return toast('Add both the start time and the minutes of the call', 'bad');
+        if (!m.log_id && !callMins && !confirm('No call time added, so this call will not count in your EOD or project effort.\n\nPress OK only if you already added it with Add time.')) { $('#mm-start', root)?.focus(); return; }
         const b = $('#mm-save', root); b.disabled = true; b.textContent = 'Saving…';
         try {
+          // the call time goes into the time sheet once, linked to these minutes
+          if (!m.log_id && callStart && callMins > 0) {
+            const [h0, m0] = callStart.split(':').map(Number), endM = Math.min(h0 * 60 + m0 + callMins, 23 * 60 + 59), p_end = `${pad2(Math.floor(endM / 60))}:${pad2(endM % 60)}`;
+            const lg = await q(sb.rpc('add_time_entry', { p_task_id: null, p_activity: row.topic, p_date: row.meeting_date, p_start: callStart, p_end, p_note: 'Minutes of meeting', p_project_id: pid }));
+            if (lg?.id) { m.log_id = row.log_id = lg.id; refreshRunning?.(); }
+          }
           // action items ticked as Hub tasks become tasks for that person
           const acts = m.actions.filter(a => (a.text || '').trim());
           for (const a of acts) {
@@ -3242,6 +3279,8 @@ async function openMinutes(init = {}) {
         } catch (e) { toast(momMissing(e) ? 'Ask an admin to run update_v26.sql in Supabase first' : e.message, 'bad'); b.disabled = false; b.textContent = 'Save and send'; }
       };
       paintKind(); paintActs();
+      if (m.log_id && $('#mm-logged', root)) q(sb.from('time_logs').select('*').eq('id', m.log_id).maybeSingle()).then(l => { if (!l) return;
+        $('#mm-logged', root).innerHTML = `✓ ${fmtTime(l.started_at)}${l.ended_at ? ` to ${fmtTime(l.ended_at)}` : ''} · <b>${hm(logMinutes(l))}</b> · counted in ${esc(nameOf(l.employee_id))}'s time sheet`; }).catch(() => { });
     } });
 }
 function sendMinutes(m) {
@@ -3251,7 +3290,7 @@ function sendMinutes(m) {
       <div style="display:flex;gap:8px;flex-wrap:wrap">${mailButtons('mm-' + key, !sentAt)}</div></div></div>`;
   const C = m.kind === 'client' ? momClientEmail(m) : null, I = momInternalEmail(m);
   openModal({ title: `Send minutes: ${m.topic}`, wide: true, editable: true,
-    body: `<p style="margin-top:0">For each email: press <b>Copy table</b>, then <b>Open Gmail</b>. Gmail opens with the addresses and subject filled in: click in the message, paste (<b>Ctrl+V</b>, or ⌘V on Mac) and Send.</p>
+    body: `<p style="margin-top:0">For each email: press <b>Open Gmail</b>. Gmail opens with the addresses, subject and minutes already filled in: check it and Send. For the formatted table instead, press <b>Copy table</b>, then in Gmail select all in the message and paste (<b>Ctrl+V</b>, or ⌘V on Mac).</p>
       ${C ? box('c', '1. Client minutes', `To ${esc(C.to.join(', ') || 'the client')}${C.cc.length ? `, CC ${esc(C.cc.join(', '))}` : ''}`, m.sent_client_at, C) : ''}
       ${box('i', `${C ? '2. ' : ''}Internal minutes`, `To ${esc(I.to.join(', ') || '—')}`, m.sent_internal_at, I)}
       <details open><summary class="task-sub" style="cursor:pointer;font-weight:600">Preview of the email${C ? 's' : ''}</summary><div style="border:1px solid var(--line);border-radius:8px;padding:14px;margin-top:8px;background:#fff">${C ? C.html + '<hr style="margin:16px 0">' : ''}${I.html}</div></details>`,
@@ -3269,11 +3308,13 @@ async function minutesList(el, { projectId = null } = {}) {
   try { let qb = sb.from('meeting_minutes').select('*').order('meeting_date', { ascending: false }).order('created_at', { ascending: false }).limit(200); if (projectId) qb = qb.eq('project_id', projectId); rows = await q(qb); }
   catch (e) { el.innerHTML = momMissing(e) ? '<div class="card empty">Minutes of meeting are not switched on yet. An admin needs to run <b>update_v26.sql</b> in Supabase.</div>' : `<div class="card empty">${esc(e.message)}</div>`; return; }
   await loadClients();
+  const logIds = rows.map(r => r.log_id).filter(Boolean), logs = {};
+  if (logIds.length) (await q(sb.from('time_logs').select('*').in('id', logIds)).catch(() => [])).forEach(l => logs[l.id] = l);
   el.innerHTML = `<div class="toolbar"><div class="task-sub" style="flex:1">${rows.length} meeting${rows.length === 1 ? '' : 's'}. After every call, add the minutes and send them within 10 minutes.</div>${isObs() ? '' : `<button class="btn primary" id="mm-new">${icon('plus')}New minutes</button>`}</div>
-    <div class="card"><div class="table-wrap"><table><thead><tr><th>Date</th><th>Meeting</th><th>Type</th><th>Project</th><th>Actions</th><th>Sent</th><th></th></tr></thead><tbody>
+    <div class="card"><div class="table-wrap"><table><thead><tr><th>Date</th><th>Meeting</th><th>Type</th><th>Project</th><th>Time</th><th>Actions</th><th>Sent</th><th></th></tr></thead><tbody>
     ${rows.map(m => { const pr = S.projects.find(p => p.id === m.project_id), open = (m.actions || []).length, need = m.kind === 'client' ? [m.sent_client_at, m.sent_internal_at] : [m.sent_internal_at];
       return `<tr data-mm="${m.id}" style="cursor:pointer"><td class="num">${fmtShort(m.meeting_date)}</td><td><b>${esc(m.topic)}</b><div class="task-sub">${esc((m.team_ids || []).map(nameOf).join(', '))}</div></td><td><span class="pill ${m.kind === 'client' ? 'info' : 'muted'}">${m.kind === 'client' ? 'Client' : 'Internal'}</span></td>
-        <td>${esc(pr?.name || '—')}</td><td class="num">${open || '—'}</td><td>${need.every(Boolean) ? '<span class="pill ok">Sent</span>' : '<span class="pill warn">Not sent</span>'}</td><td style="text-align:right"><button class="btn sm ro-ok" data-mmsend="${m.id}">${icon('mail')}Send</button></td></tr>`; }).join('') || '<tr><td colspan="7" class="empty">No minutes yet.</td></tr>'}
+        <td>${esc(pr?.name || '—')}</td><td class="num">${m.log_id && logs[m.log_id] ? hm(logMinutes(logs[m.log_id])) : m.log_id ? '✓' : '<span class="pill warn" title="Open the minutes and add the call time">Add time</span>'}</td><td class="num">${open || '—'}</td><td>${need.every(Boolean) ? '<span class="pill ok">Sent</span>' : '<span class="pill warn">Not sent</span>'}</td><td style="text-align:right"><button class="btn sm ro-ok" data-mmsend="${m.id}">${icon('mail')}Send</button></td></tr>`; }).join('') || '<tr><td colspan="7" class="empty">No minutes yet.</td></tr>'}
     </tbody></table></div></div>`;
   $('#mm-new', el) && ($('#mm-new', el).onclick = () => openMinutes({ project_id: projectId }));
   $$('[data-mm]', el).forEach(tr => tr.onclick = e => { if (e.target.closest('button')) return; openMinutes(rows.find(r => r.id === tr.dataset.mm)); });
@@ -3345,12 +3386,12 @@ function eodMailCard(r) {
   return `<div class="card eod-mail ${sent ? 'sent' : ''}" style="margin-bottom:20px"><div class="card-b" style="display:flex;gap:16px;align-items:center;flex-wrap:wrap">
     <div style="font-size:28px">${sent ? '✅' : '✉️'}</div>
     <div style="flex:1;min-width:240px"><b>${sent ? `Gmail opened at ${fmtTime(r.emailed_at)}` : 'Last step: email your report'}</b>
-      <div class="task-sub">1. Press <b>Copy table</b>. 2. Press <b>Open Gmail</b>${A.to.length ? ` (to ${esc(A.to.join(', '))}${A.cc.length ? `, CC ${esc(A.cc.join(', '))}` : ''})` : ''}. 3. Paste in the message and Send.</div></div>
+      <div class="task-sub">Press <b>Open Gmail</b>: your report is already in the message${A.to.length ? `, to ${esc(A.to.join(', '))}${A.cc.length ? `, CC ${esc(A.cc.join(', '))}` : ''}` : ''}. Check it and Send. <span style="opacity:.85">For the formatted table: <b>Copy table</b>, then in Gmail select all in the message and paste.</span></div></div>
     <div style="display:flex;gap:8px;flex-wrap:wrap">${mailButtons('eodmail', !sent)}</div></div></div>`;
 }
 function bindEodMail(root, r) {
   let X = null; eodExtras(r).then(x => X = x).catch(() => { });   // fetched now so the buttons respond instantly
-  const msg = () => ({ ...eodAddresses(), subject: `EOD – ${eodParts(r).who} – ${fmtDate(r.report_date)}`, html: eodEmailHTML(r, X), text: eodEmailText(r, X) });
+  const msg = () => { const x = X || {}; return { ...eodAddresses(), subject: `EOD – ${eodParts(r).who} – ${fmtDate(r.report_date)}`, html: eodEmailHTML(r, x), text: eodEmailText(r, x) }; };
   $$('[data-eodmail]', root).forEach(b => b.onclick = async () => {
     const how = b.dataset.eodmail; await mailOut(how, msg());
     if (how === 'gmail') { try { await q(sb.from('eod_reports').update({ emailed_at: new Date().toISOString(), email_error: null }).eq('id', r.id)); r.emailed_at = new Date().toISOString(); } catch { } }
@@ -3424,7 +3465,7 @@ VIEWS.eod = async el => {
       ${people.map(p => { const r = rows.find(x => x.employee_id === p.id);
         return `<tr ${r ? `data-r="${r.id}" style="cursor:pointer"` : ''}><td>${personLink(p, p.designation || '')}</td><td>${r ? `<span class="pill ok">Submitted ${fmtTime(r.submitted_at)}</span>` : '<span class="pill warn">Not submitted</span>'}</td><td class="num">${r ? (r.tasks || []).length : '—'}</td><td style="white-space:normal;max-width:320px">${r?.blockers ? `<span style="color:var(--bad)">${esc(r.blockers.slice(0, 90))}</span>` : '<span class="muted">—</span>'}</td><td>${r ? (r.emailed_at ? `<span class="pill ok">Emailed ${fmtTime(r.emailed_at)}</span>` : '<span class="pill warn">Not emailed</span>') : ''}</td></tr>`; }).join('')}
       </tbody></table></div></div>`;
-    $('#eod-date').onchange = e => { S.eodDate = e.target.value; route(); };
+    $('#eod-date', body) && ($('#eod-date', body).onchange = e => { S.eodDate = e.target.value; route(); });
     $$('[data-r]', body).forEach(tr => tr.onclick = e => { if (e.target.closest('a')) return; const r = rows.find(x => x.id === tr.dataset.r); openEod(r, `EOD · ${nameOf(r.employee_id)} · ${fmtDate(r.report_date)}`); });
     return;
   }
@@ -3440,7 +3481,7 @@ VIEWS.eod = async el => {
   const existing = await q(sb.from('eod_reports').select('*').eq('employee_id', S.me.id).eq('report_date', day).maybeSingle());
   if (existing && !S.eodEdit) {
     body.innerHTML = `${dayBar}${eodEmailOn() && existing.emailed_at ? '' : eodMailCard(existing)}<div class="card"><div class="card-h"><h2>${isToday ? "Today's report" : `Report for ${fmtShort(day)}`} is submitted</h2><div class="right"><button class="btn" id="eod-edit">Edit and resend</button></div></div><div class="card-b">${eodView(existing, await loadEodInfo([existing]))}</div></div>`;
-    $('#eod-edit').onclick = () => { S.eodEdit = true; route(); };
+    $('#eod-edit', body) && ($('#eod-edit', body).onclick = () => { S.eodEdit = true; route(); });
     bindEodMail(body, existing); bindDay();
     return;
   }
@@ -3471,13 +3512,14 @@ VIEWS.eod = async el => {
       <div class="task-sub">${eodEmailOn() ? `Goes to ${esc((S.settings.eod_recipients || '').split(/[,;\s]+/).filter(Boolean).join(', ') || 'your managers')}${S.me.manager_id && !(S.settings.eod_recipients || '').toLowerCase().includes((profileOf(S.me.manager_id).email || '~').toLowerCase()) ? ` and ${esc(nameOf(S.me.manager_id))}` : ''}, with a copy to you. Replies come to you.` : 'Saved for your managers and project managers. You can edit it until the end of the day.'}</div>
     </div></div></div></div>`;
   bindRich(body); bindDay();
-  $('#eod-addtime').onclick = () => openTimeEntry({ mode: 'act', date: day, onSaved: () => route() });
-  $('#eod-newtask').onclick = () => openTask(null, { startDate: day });
+  $('#eod-addtime', body) && ($('#eod-addtime', body).onclick = () => openTimeEntry({ mode: 'act', date: day, onSaved: () => route() }));
+  $('#eod-newtask', body) && ($('#eod-newtask', body).onclick = () => openTask(null, { startDate: day }));
   $$('[data-eodopen]', body).forEach(a => a.onclick = async e => { e.preventDefault(); e.stopPropagation(); const t = await q(sb.from('tasks').select('*').eq('id', a.dataset.eodopen).maybeSingle()).catch(() => null); if (t) openTask(t); else toast('This task was removed or moved to someone else', 'bad'); });
   $$('[data-eodedit]', body).forEach(b => b.onclick = async e => { e.preventDefault(); e.stopPropagation(); const l = await q(sb.from('time_logs').select('*').eq('id', b.dataset.eodedit).maybeSingle()).catch(() => null); if (l) openTimeEntry({ entry: l, onSaved: () => route() }); });
   $$('[data-eoddel]', body).forEach(b => b.onclick = e => { e.preventDefault(); e.stopPropagation(); removeTimeEntry(b.dataset.eoddel); });
   $$('[data-eodmom]', body).forEach(b => b.onclick = async e => { e.preventDefault(); e.stopPropagation(); await openMinutesForLog(b.dataset.eodmom); });
-  $('#eod-send').onclick = async e => {
+  if (!$('#eod-send', body)) return;
+  $('#eod-send', body).onclick = async e => {
     const b = e.currentTarget, summary = getRich(body, 'eod-sum');
     if (!summary) return toast('Write a short summary of your day', 'bad');
     const picked = $$('[data-i]', body).filter(c => c.checked).map(c => { const t = items[+c.dataset.i]; return { key: t.key, task_id: t.task_id, title: t.title, description: t.description || '', project: t.project, status: t.status, status_label: t.status_label, minutes: t.minutes }; });
