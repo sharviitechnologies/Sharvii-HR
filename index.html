@@ -398,6 +398,14 @@ select.mini{width:auto;padding:5px 8px;font-size:13px}
 .bell .badge{position:absolute;top:-4px;right:-4px;font-size:10px;padding:1px 5px;min-width:18px}
 .bell-pop{position:absolute;right:0;top:calc(100% + 8px);width:min(380px,92vw);max-height:70vh;overflow-y:auto;background:#fff;border:1px solid var(--line);border-radius:12px;box-shadow:0 16px 40px rgba(20,28,40,.18);z-index:60;padding:6px}
 .bell-h{display:flex;align-items:center;justify-content:space-between;padding:8px 10px}
+#np-stack{position:fixed;right:20px;bottom:20px;z-index:9999;display:flex;flex-direction:column;gap:10px;max-width:380px;width:calc(100vw - 40px)}
+.np{display:flex;gap:12px;align-items:flex-start;background:var(--card,#fff);border:1px solid var(--line);border-left:4px solid var(--brand);border-radius:12px;padding:14px 14px 12px;box-shadow:0 12px 32px rgba(15,23,42,.18);opacity:0;transform:translateY(12px);transition:opacity .22s,transform .22s;position:relative}
+.np.in{opacity:1;transform:none}
+.np-ic{font-size:20px;line-height:1;margin-top:2px;font-weight:700;color:var(--brand)}
+.np-b{flex:1;min-width:0}.np-b b{display:block;font-size:14px;padding-right:18px}
+.np-t{font-size:13px;color:var(--ink-2);margin-top:3px;overflow:hidden;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical}
+.np-a{display:flex;gap:8px;margin-top:10px}
+.np-x{position:absolute;top:6px;right:8px;border:none;background:none;font-size:18px;color:var(--ink-3);cursor:pointer}
 .bell-sec{font-size:12px;font-weight:700;color:var(--ink-3);text-transform:uppercase;letter-spacing:.04em;padding:8px 10px 4px}
 .bell-item{display:flex;gap:10px;align-items:flex-start;width:100%;border:none;background:none;padding:9px 10px;border-radius:8px;cursor:pointer;font:inherit;color:inherit}
 .bell-item:hover{background:var(--canvas)}
@@ -1189,7 +1197,7 @@ function renderShell() {
   refreshRunning();
   $('#bell').onclick = e => { e.stopPropagation(); const p = $('#bell-pop'); p.hidden = !p.hidden; if (!p.hidden) paintBell(); };
   document.addEventListener('mousedown', e => { const w = $('.bell-wrap'); if (w && !w.contains(e.target)) $('#bell-pop').hidden = true; });
-  refreshBell(); clearInterval(S.bellTick); S.bellTick = setInterval(refreshBell, 60000);
+  refreshBell(); clearInterval(S.bellTick); S.bellTick = setInterval(refreshBell, 20000);   // every 20 seconds
 }
 
 async function refreshBadge() {
@@ -2297,9 +2305,14 @@ VIEWS.reports = async el => {
 };
 
 async function downloadBackup() {
-  const tables = ['profiles', 'employee_details', 'settings', 'holidays', 'leave_types', 'leave_balances', 'leave_requests', 'attendance', 'projects', 'project_members', 'tasks', 'comments', 'time_logs', 'eod_reports', 'leads', 'lead_notes', 'kb_articles', 'documents', 'ai_insights'];
-  const data = { app: CONFIG.APP_NAME, created_at: new Date().toISOString(), tables: {} };
-  for (const t of tables) data.tables[t] = await allRows(() => sb.from(t).select('*')).catch(() => []);
+  // every table in the Hub (A to Z). Tables a person may not read simply come back empty.
+  const tables = ['profiles', 'employee_details', 'employee_handovers', 'settings', 'holidays', 'leave_types', 'leave_balances', 'leave_requests', 'attendance',
+    'clients', 'client_billing', 'projects', 'project_members', 'project_alerts', 'tasks', 'task_assignees', 'comments', 'time_logs', 'time_log_audit', 'eod_reports', 'meeting_minutes',
+    'leads', 'lead_notes', 'kb_articles', 'documents', 'ai_insights', 'notifications',
+    'invoices', 'invoice_settings', 'salary_structures', 'payroll_details', 'payslips',
+    'subscriptions', 'subscription_projects', 'subscription_costs', 'recycle_bin'];
+  const data = { app: CONFIG.APP_NAME, created_at: new Date().toISOString(), by: S.me.email, tables: {}, counts: {} };
+  for (const t of tables) { data.tables[t] = await allRows(() => sb.from(t).select('*')).catch(() => []); data.counts[t] = data.tables[t].length; }
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 1)], { type: 'application/json' }));
   a.download = `sharvii-hr-backup-${istDate()}.json`; document.body.appendChild(a); a.click(); a.remove();
@@ -2378,7 +2391,7 @@ async function mountComments(box, ref) {
   // ref: { taskId, projectId }  — task comments carry the projectId too, project discussion has no taskId
   box.innerHTML = `<div class="cm-list"><div class="muted" style="font-size:13px">Loading comments…</div></div>
     <div class="cm-new"><span class="avatar sm">${esc(initials(S.me.full_name || S.me.email))}</span>
-      <textarea placeholder="Write a comment… (Ctrl + Enter to send)" aria-label="Write a comment"></textarea>
+      <textarea placeholder="Write a comment… Type @ and a first name to notify someone, e.g. @Hema (Ctrl + Enter to send)" aria-label="Write a comment"></textarea>
       <button class="btn primary sm" type="button">Comment</button></div>`;
   const list = $('.cm-list', box), ta = $('textarea', box), btn = $('.cm-new .btn', box);
   const load = async () => {
@@ -4045,22 +4058,67 @@ async function refreshBell() {
       q(sb.rpc('upcoming_birthdays', { p_days: 7 })).catch(() => [])
     ]);
     S.notes = notes || []; S.bdays = bdays || [];
+    announceNew(S.notes);
     const seenB = (() => { try { return localStorage.getItem('sp-bday-seen') || ''; } catch { return ''; } })();
     const unread = S.notes.filter(n => !n.read_at).length + (S.bdays.some(b => b.days_away === 0) && seenB !== istDate() ? 1 : 0);
     $$('[data-bell]').forEach(b => { b.hidden = !unread; b.textContent = unread > 9 ? '9+' : unread; });
     if (!$('#bell-pop')?.hidden) paintBell();
   } catch { }
 }
+/* ---------- New notifications: pop-up card + soft chime (+ desktop alert when the tab is in the background) ---------- */
+const soundOn = () => { try { return localStorage.getItem('sp-sound') !== 'off'; } catch { return true; } };
+let audioCtx = null;
+const unlockAudio = () => { try { audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)(); if (audioCtx.state === 'suspended') audioCtx.resume(); } catch { } };
+['pointerdown', 'keydown'].forEach(ev => window.addEventListener(ev, unlockAudio, { once: false, passive: true }));
+function chime() {
+  if (!soundOn()) return;
+  try { unlockAudio(); const c = audioCtx; if (!c) return; const t0 = c.currentTime;
+    [[880, 0], [1320, 0.13]].forEach(([f, d]) => { const o = c.createOscillator(), g = c.createGain(); o.type = 'sine'; o.frequency.value = f;
+      g.gain.setValueAtTime(0.0001, t0 + d); g.gain.exponentialRampToValueAtTime(0.22, t0 + d + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t0 + d + 0.45);
+      o.connect(g).connect(c.destination); o.start(t0 + d); o.stop(t0 + d + 0.5); }); } catch { }
+}
+function announceNew(notes) {
+  const unread = notes.filter(n => !n.read_at);
+  if (!S.seenNotes) { S.seenNotes = new Set(notes.map(n => n.id)); return; }   // first load: no pop-ups for old notifications
+  const fresh = unread.filter(n => !S.seenNotes.has(n.id)).reverse();
+  notes.forEach(n => S.seenNotes.add(n.id));
+  document.title = (unread.length ? `(${unread.length}) ` : '') + document.title.replace(/^\(\d+\)\s*/, '');
+  if (!fresh.length) return;
+  chime();
+  fresh.slice(-3).forEach(notePop);
+  if (document.hidden && 'Notification' in window && Notification.permission === 'granted') {
+    try { const n = fresh[fresh.length - 1], dn = new Notification(n.title, { body: n.body || '', tag: 'sp-' + n.id }); dn.onclick = () => { window.focus(); openNote(n); dn.close(); }; } catch { }
+  }
+}
+async function openNote(n) {
+  if (!n.read_at) { n.read_at = new Date().toISOString(); q(sb.from('notifications').update({ read_at: n.read_at }).eq('id', n.id)).then(refreshBell, () => {}); }
+  if (n.link?.startsWith('task:')) { const t = await q(sb.from('tasks').select('*').eq('id', n.link.slice(5)).maybeSingle()).catch(() => null); t ? openTask(t) : toast('That task is no longer available', 'bad'); }
+  else if (n.link) location.hash = n.link;
+}
+function notePop(n) {
+  let box = $('#np-stack'); if (!box) { box = document.createElement('div'); box.id = 'np-stack'; document.body.appendChild(box); }
+  const el = document.createElement('div'); el.className = 'np'; el.setAttribute('role', 'status');
+  const ic = n.kind === 'comment' ? '💬' : n.kind === 'mention' ? '@' : n.kind === 'task_assigned' ? '📋' : '🔔';
+  el.innerHTML = `<span class="np-ic">${ic}</span><div class="np-b"><b>${esc(n.title)}</b>${n.body ? `<div class="np-t">${esc(n.body)}</div>` : ''}
+    <div class="np-a">${n.link ? '<button class="btn sm primary" data-np="open">Open</button>' : ''}<button class="btn sm" data-np="x">Dismiss</button></div></div><button class="np-x" data-np="x" aria-label="Close">×</button>`;
+  box.appendChild(el); requestAnimationFrame(() => el.classList.add('in'));
+  const bye = () => { el.classList.remove('in'); setTimeout(() => el.remove(), 250); };
+  $$('[data-np="x"]', el).forEach(b => b.onclick = bye);
+  $('[data-np="open"]', el) && ($('[data-np="open"]', el).onclick = () => { bye(); openNote(n); });
+  setTimeout(bye, 15000);
+}
 function paintBell() {
   const p = $('#bell-pop'); if (!p) return;
   const notes = S.notes || [], bdays = S.bdays || [];
-  const ico = k => k === 'task_assigned' ? icon('tasks') : k === 'payslip' ? icon('wallet') : k === 'go_live_missed' ? '⚠️' : k === 'go_live_due' ? '⏰' : k === 'checkout_reminder' ? '🕖' : k === 'renewal_due' ? '🔁' : k === 'go_live_done' ? '🚀' : icon('folder');
-  p.innerHTML = `<div class="bell-h"><b>Notifications</b>${notes.some(n => !n.read_at) ? '<button class="btn link" id="bell-all">Mark all read</button>' : ''}</div>
+  const ico = k => k === 'comment' ? '💬' : k === 'mention' ? '<b>@</b>' : k === 'task_assigned' ? icon('tasks') : k === 'payslip' ? icon('wallet') : k === 'go_live_missed' ? '⚠️' : k === 'go_live_due' ? '⏰' : k === 'checkout_reminder' ? '🕖' : k === 'renewal_due' ? '🔁' : k === 'go_live_done' ? '🚀' : icon('folder');
+  p.innerHTML = `<div class="bell-h"><b>Notifications</b><span style="display:flex;gap:6px;align-items:center"><button class="btn link" id="bell-snd" title="Play a sound for new notifications">${soundOn() ? '🔔 Sound on' : '🔕 Sound off'}</button>${notes.some(n => !n.read_at) ? '<button class="btn link" id="bell-all">Mark all read</button>' : ''}</span></div>
     ${bdays.length ? `<div class="bell-sec">🎂 Birthdays</div>${bdays.map(b => `<div class="bell-item bday${b.days_away === 0 ? ' unread' : ''}"><span class="avatar sm">${esc(initials(b.full_name))}</span><div><b>${esc(b.full_name)}</b><div class="task-sub">${b.days_away === 0 ? 'Today! Wish them a happy birthday 🎉' : b.days_away === 1 ? 'Tomorrow' : `${dObj(b.birthday).toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'short' })}`}</div></div></div>`).join('')}` : ''}
     <div class="bell-sec">Updates</div>
     ${notes.length ? notes.map(n => `<button class="bell-item${n.read_at ? '' : ' unread'}" data-note="${n.id}"><span class="bell-ic">${ico(n.kind)}</span><div style="min-width:0;text-align:left"><b>${esc(n.title)}</b><div class="task-sub">${esc(n.body || '')}</div><div class="task-sub">${timeAgo(n.created_at)}</div></div></button>`).join('')
-      : '<div class="bell-empty">Nothing yet. You will be notified when someone assigns you a task or adds you to a project.</div>'}`;
+      : '<div class="bell-empty">Nothing yet. You will be notified when someone assigns you a task, comments on your work, @mentions you or adds you to a project.</div>'}`;
   try { if (bdays.some(b => b.days_away === 0)) { localStorage.setItem('sp-bday-seen', istDate()); } } catch { }
+  $('#bell-snd', p).onclick = e => { e.stopPropagation(); try { localStorage.setItem('sp-sound', soundOn() ? 'off' : 'on'); } catch { } if (soundOn()) chime(); paintBell();
+    if (soundOn() && 'Notification' in window && Notification.permission === 'default') { try { Notification.requestPermission(); } catch { } } };
   $('#bell-all', p) && ($('#bell-all', p).onclick = async () => { await q(sb.from('notifications').update({ read_at: new Date().toISOString() }).eq('user_id', S.me.id).is('read_at', null)).catch(() => {}); refreshBell(); });
   $$('[data-note]', p).forEach(b => b.onclick = async () => {
     const n = notes.find(x => x.id === b.dataset.note); p.hidden = true;
